@@ -1,5 +1,10 @@
 # LiteLink 0.2.0 · 开发记录
 
+## Windows 控制台
+
+- 设置密码、确认密码与加入网络时，Windows 使用 WriteConsoleW 输出提示，rpassword 继续负责隐藏输入，其他平台沿用原生终端读写。浏览器终端协议不受影响。
+- `python tests/windows_console.py target/release/litelink.exe` 在独立的隐藏控制台里分别验证 CP936 与 CP65001，读取真实屏幕缓冲区，检查提示内容、输入不回显和代码页保持不变。
+
 ## Web 设置
 
 - 仅使用 LiteLink 配置和双横线参数。令牌前缀改为 `litelink1.`，网络名由密钥摘要与 `litelink-` 前缀派生，不自动读取或转换旧目录。

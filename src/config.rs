@@ -9,6 +9,38 @@ use std::{io::Write, net::SocketAddr, num::NonZeroU32, path::Path};
 
 const ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 
+#[cfg(not(windows))]
+pub use rpassword::prompt_password as prompt_secret;
+
+#[cfg(windows)]
+pub fn prompt_secret(prompt: &str) -> std::io::Result<String> {
+    use std::{fs::OpenOptions, io, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::System::Console::WriteConsoleW;
+
+    // rpassword writes prompt bytes directly to CONOUT$, which interprets
+    // them in the active code page. Use Unicode without changing the shell.
+    let console = OpenOptions::new().write(true).open("CONOUT$")?;
+    let text: Vec<u16> = prompt.encode_utf16().collect();
+    let mut written = 0;
+    // SAFETY: The file and UTF-16 buffer stay live for this synchronous call.
+    let ok = unsafe {
+        WriteConsoleW(
+            console.as_raw_handle(),
+            text.as_ptr(),
+            text.len() as u32,
+            &mut written,
+            std::ptr::null(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if written as usize != text.len() {
+        return Err(io::ErrorKind::WriteZero.into());
+    }
+    rpassword::read_password()
+}
+
 pub fn random<const N: usize>() -> Result<String> {
     let mut data = [0u8; N];
     SystemRandom::new()
@@ -81,11 +113,8 @@ impl Profile {
         Ok(p)
     }
     pub fn password(&mut self) -> Result<()> {
-        let pass = rpassword::prompt_password("设置本机 Web 密码（至少 12 个字符） > ")?;
-        ensure!(
-            pass == rpassword::prompt_password("确认密码 > ")?,
-            "密码不一致"
-        );
+        let pass = prompt_secret("设置本机 Web 密码（至少 12 个字符） > ")?;
+        ensure!(pass == prompt_secret("确认密码 > ")?, "密码不一致");
         self.set_password(&pass)
     }
     pub fn set_password(&mut self, pass: &str) -> Result<()> {

@@ -1,5 +1,5 @@
 //! The only boundary between LiteLink and the vendored EasyTier API.
-use crate::config::{fingerprint, random, write};
+use crate::config::{fingerprint, prompt_secret, random, write};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use easytier::{
@@ -107,7 +107,7 @@ fn load(text: &str) -> Result<TomlConfigLoader> {
 }
 pub fn setup(dir: &Path, ip: Option<Ipv4Addr>, seed: Option<String>, join: bool) -> Result<()> {
     let invite = if join {
-        let mut v = Invite::parse(&rpassword::prompt_password("粘贴组网令牌 > ")?)?;
+        let mut v = Invite::parse(&prompt_secret("粘贴组网令牌 > ")?)?;
         if let Some(s) = seed {
             v.seed = s;
         }
