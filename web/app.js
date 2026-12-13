@@ -38,7 +38,7 @@ function signedOut(message='') {
   nodes = [];
   $('devices').replaceChildren();
   show('login',true);
-  for (const id of ['workspace','logout','open-settings']) show(id,false);
+  for (const id of ['workspace','logout','open-settings','open-network']) show(id,false);
   $('error').textContent = message;
 }
 function renderDevices(data) {
@@ -59,7 +59,7 @@ function renderDevices(data) {
     return btn;
   }));
   show('login',false);
-  for (const id of ['workspace','logout','open-settings']) show(id,true);
+  for (const id of ['workspace','logout','open-settings','open-network']) show(id,true);
   if (previous && !next) closeTerminal('设备登记已更新');
   if (!active) select(next);
   else {
@@ -84,10 +84,22 @@ $('login').onsubmit = async e => {
   btn.disabled = true;
   $('error').textContent = '';
   try {
-    const body = JSON.stringify({password:$('password').value});
+    if(firstUse && $('password').value!==$('setup-confirm').value) {
+      $('error').textContent='两次输入的密码不一致。';return;
+    }
+    const body = JSON.stringify(firstUse ? {
+      name:$('setup-name').value,password:$('password').value,code:setupCode || $('setup-code').value.trim()
+    } : {password:$('password').value});
+    $('setup-confirm').value='';
     $('password').value = '';
-    const r = await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body});
-    if (r.ok) await refresh();
+    const r = await fetch(firstUse?'/initialize':'/login',{method:'POST',headers:{'Content-Type':'application/json'},body});
+    if (r.ok) {
+      const initial=firstUse;
+      setupCode='';
+      $('setup-code').value='';
+      onboarding(false);
+      if(await refresh() && initial) $('open-network').click();
+    } else if(firstUse) $('error').textContent=r.status===403?'首次设置链接错误或已过期，请重新启动软件。':r.status===409?'已初始化或无法保存，请刷新核对。':'请输入有效名称和至少 12 个字符的密码。';
     else $('error').textContent = r.status===429 ? '请求过多，请稍后再试。' : '无法登录，请检查访问密码。';
   } catch { $('error').textContent='无法连接入口设备。' }
   finally { btn.disabled = false }
@@ -178,4 +190,31 @@ for(const [label,input] of Object.entries({'Esc':'\x1b','Tab':'\t','Ctrl C':'\x0
   $('keys').append(btn);
 }
 window.addEventListener('pagehide',()=>closeTerminal());
-refresh();
+
+let firstUse=false;
+let setupCode=new URLSearchParams(location.hash.slice(1)).get('setup');
+if(setupCode) history.replaceState(null,'',location.pathname);
+function onboarding(pending,name='') {
+  firstUse=pending;
+  show('first-use',pending);
+  show('repeat-field',pending);
+  show('code-field',pending && !setupCode);
+  $('setup-code').required=pending && !setupCode;
+  $('setup-name').value=name;
+  $('setup-name').required=$('setup-confirm').required=pending;
+  $('password').minLength=pending?12:1;
+  $('password').autocomplete=pending?'new-password':'current-password';
+  $('login-heading').textContent=pending?'欢迎使用 LiteLink':'连接私人终端';
+  $('login-hint').textContent=pending?'设置此设备的访问密码，至少 12 个字符。':'输入当前入口设备的访问密码';
+  $('sign-in').textContent=pending?'保存并开始组网':'登录';
+}
+(async()=>{
+  try {
+    const r=await fetch('/initialize');
+    if(!r.ok)throw Error();
+    const data=await r.json();
+    onboarding(data.pending,data.name);
+    if(firstUse)show('login',true);
+    else await refresh();
+  }catch{signedOut('无法读取配置，请刷新页面。')}
+})();

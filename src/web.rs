@@ -1,3 +1,5 @@
+mod hosting;
+mod network;
 mod settings;
 use crate::{
     config::{Peer, Profile, random},
@@ -51,7 +53,13 @@ struct Service {
     instance: String,
     live: RwLock<settings::Live>,
     file: PathBuf,
-    pin: String,
+    tls: std::sync::RwLock<(TlsAcceptor, String)>,
+    elevated: bool,
+    external: bool,
+    setup: Mutex<Option<(String, Instant)>>,
+    network: tokio::sync::Mutex<network::Network>,
+    access: tokio::sync::Mutex<hosting::Access>,
+    clients: Arc<Semaphore>,
     listen: SocketAddr,
     auth: Mutex<Auth>,
     slots: Arc<Semaphore>,
@@ -65,12 +73,25 @@ struct Auth {
     active: HashMap<String, (Instant, CancellationToken)>,
 }
 impl Service {
-    fn new(profile: Profile, file: PathBuf, pin: String, listen: SocketAddr) -> Result<App> {
+    fn new(
+        profile: Profile,
+        file: PathBuf,
+        launch: Launch,
+        listen: SocketAddr,
+        code: Option<String>,
+    ) -> Result<App> {
+        let plan = crate::mesh::Plan::read(file.parent().unwrap())?;
         Ok(Arc::new(Self {
             instance: random::<16>()?,
             live: RwLock::new(settings::Live::new(profile)),
             file,
-            pin,
+            tls: std::sync::RwLock::new((launch.tls, launch.pin)),
+            elevated: launch.elevated,
+            external: launch.external,
+            setup: Mutex::new(code.map(|v| (v, Instant::now()))),
+            network: tokio::sync::Mutex::new(network::Network::new(plan)),
+            access: tokio::sync::Mutex::new(hosting::Access::default()),
+            clients: Arc::new(Semaphore::new(64)),
             listen,
             auth: Mutex::new(Auth {
                 window: Instant::now(),
@@ -83,8 +104,20 @@ impl Service {
             closing: CancellationToken::new(),
         }))
     }
+    async fn confirm(&self, h: &HeaderMap, pass: String) -> Result<(), Status> {
+        self.session(h)?;
+        self.authenticate(pass).await.map_err(|s| {
+            if s == Status::UNAUTHORIZED {
+                Status::FORBIDDEN
+            } else {
+                s
+            }
+        })?;
+        self.session(h)?;
+        Ok(())
+    }
     async fn authenticate(&self, pass: String) -> Result<CancellationToken, Status> {
-        if pass.is_empty() || pass.len() > 256 {
+        if self.setup.lock().unwrap().is_some() || pass.is_empty() || pass.len() > 256 {
             return Err(Status::UNAUTHORIZED);
         }
         {
@@ -385,6 +418,30 @@ fn routes(app: App) -> Router {
             "/vendor/addon-fit.js",
             file!("vendor/addon-fit.js", "text/javascript"),
         )
+        .route(
+            "/initialize",
+            get(hosting::onboarding).post(hosting::initialize),
+        )
+        .route(
+            "/network",
+            get(network::get)
+                .post(network::update)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/hosting",
+            get(hosting::get)
+                .post(hosting::update)
+                .layer(DefaultBodyLimit::max(131072)),
+        )
+        .route(
+            "/licenses",
+            file!("../THIRD_PARTY.txt", "text/plain; charset=utf-8"),
+        )
+        .route(
+            "/network.js",
+            file!("network.js", "text/javascript; charset=utf-8"),
+        )
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route(
@@ -401,53 +458,82 @@ fn routes(app: App) -> Router {
         .layer(middleware::from_fn(protect))
         .with_state(app)
 }
-pub async fn serve(
-    profile: Profile,
-    file: PathBuf,
-    pin: String,
-    tls: TlsAcceptor,
-    address: SocketAddr,
-) -> Result<()> {
-    let listener = TcpListener::bind(address).await?;
-    let app = Service::new(profile, file, pin, listener.local_addr()?)?;
-    let router = routes(app.clone());
-    println!(
-        "浏览器入口 https://{}/  ·  Ctrl+C 停止",
-        listener.local_addr()?
-    );
-    let clients = Arc::new(Semaphore::new(64));
-    let stop = crate::shutdown();
-    tokio::pin!(stop);
-    loop {
-        let (conn, _) = tokio::select! {_= &mut stop=>break,r=listener.accept()=>r?};
-        let Ok(permit) = clients.clone().try_acquire_owned() else {
-            continue;
-        };
-        let tls = tls.clone();
-        let service = TowerToHyperService::new(router.clone());
-        tokio::spawn(async move {
-            let _guard = permit;
-            let _ = conn.set_nodelay(true);
-            let Ok(Ok(stream)) = timeout(SHORT, tls.accept(conn)).await else {
-                return;
-            };
-            let mut http = Builder::new(hyper_util::rt::TokioExecutor::new());
-            http.http1()
-                .timer(TokioTimer::new())
-                .header_read_timeout(SHORT)
-                .max_buf_size(16384);
-            let _ = timeout(
-                Duration::from_secs(60),
-                http.serve_connection_with_upgrades(TokioIo::new(stream), service),
-            )
-            .await;
-        });
+pub struct Launch {
+    pub pin: String,
+    pub tls: TlsAcceptor,
+    pub address: SocketAddr,
+    pub elevated: bool,
+    pub external: bool,
+    pub fresh: bool,
+    pub open: bool,
+}
+
+pub async fn serve(profile: Profile, file: PathBuf, launch: Launch) -> Result<()> {
+    let listener = TcpListener::bind(launch.address).await?;
+    let address = listener.local_addr()?;
+    let fresh = launch.fresh;
+    let open = launch.open;
+    let code = if fresh { Some(random::<24>()?) } else { None };
+    let app = Service::new(profile, file, launch, address, code.clone())?;
+    let mut url = format!("https://{address}/");
+    if let Some(code) = code {
+        url.push_str(&format!("#setup={code}"));
     }
+    println!("浏览器入口 https://{address}/  ·  Ctrl+C 停止");
+    spawn_listener(&app, listener, app.closing.clone());
+    if !fresh {
+        hosting::restore(&app).await;
+        network::restore(&app).await;
+    }
+    let launched =
+        open && address.ip().is_loopback() && crate::platform::open_browser(&url).is_ok();
+    use std::io::IsTerminal;
+    if fresh && (!launched || std::io::stdout().is_terminal()) {
+        println!("首次设置链接（15 分钟内有效，请勿分享） {url}");
+    }
+    tokio::select! {_=crate::shutdown()=>{},_=app.closing.cancelled()=>{}}
     app.closing.cancel();
-    let _ = timeout(
-        Duration::from_secs(3),
-        app.slots.clone().acquire_many_owned(4),
-    )
+    let _ = timeout(Duration::from_secs(5), async {
+        while app.network.lock().await.busy() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = app.slots.clone().acquire_many_owned(4).await;
+    })
     .await;
     Ok(())
+}
+
+fn spawn_listener(app: &App, listener: TcpListener, cancel: CancellationToken) {
+    let app = app.clone();
+    let router = routes(app.clone());
+    tokio::spawn(async move {
+        loop {
+            let conn = tokio::select! {
+                _=cancel.cancelled()=>break,
+                r=listener.accept()=>match r{Ok((c,_))=>c,Err(_)=>{tokio::time::sleep(Duration::from_millis(100)).await;continue;}},
+            };
+            let Ok(permit) = app.clients.clone().try_acquire_owned() else {
+                continue;
+            };
+            let tls = app.tls.read().unwrap().0.clone();
+            let service = TowerToHyperService::new(router.clone());
+            let token = cancel.clone();
+            tokio::spawn(async move {
+                let _guard = permit;
+                let _ = conn.set_nodelay(true);
+                let Ok(Ok(stream)) = timeout(SHORT, tls.accept(conn)).await else {
+                    return;
+                };
+                let mut http = Builder::new(hyper_util::rt::TokioExecutor::new());
+                http.http1()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(SHORT)
+                    .max_buf_size(16384);
+                tokio::select! {
+                    _=token.cancelled()=>{},
+                    _=timeout(Duration::from_secs(60),http.serve_connection_with_upgrades(TokioIo::new(stream),service))=>{},
+                }
+            });
+        }
+    });
 }

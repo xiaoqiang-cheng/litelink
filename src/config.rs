@@ -101,14 +101,18 @@ pub struct Profile {
     pub peers: Vec<Peer>,
 }
 impl Profile {
-    pub fn create(name: String) -> Result<Self> {
+    pub fn pending(name: String) -> Result<Self> {
         ensure!(valid_name(&name), "无效的设备名");
-        let mut p = Self {
+        let p = Self {
             name,
             salt: String::new(),
             hash: String::new(),
             peers: Vec::new(),
         };
+        Ok(p)
+    }
+    pub fn create(name: String) -> Result<Self> {
+        let mut p = Self::pending(name)?;
         p.password()?;
         Ok(p)
     }

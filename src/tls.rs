@@ -16,6 +16,11 @@ pub fn generate(dir: &Path, ip: IpAddr) -> Result<()> {
         !dir.join("key.pem").try_exists()? && !dir.join("cert.pem").try_exists()?,
         "目录已存在证书或私钥，请指定新目录"
     );
+    let (cert, key) = generate_pem(ip)?;
+    write(&dir.join("key.pem"), key.as_bytes(), false)?;
+    write(&dir.join("cert.pem"), cert.as_bytes(), false)
+}
+pub fn generate_pem(ip: IpAddr) -> Result<(String, String)> {
     let mut names = vec!["localhost".to_string(), "127.0.0.1".into(), "::1".into()];
     if !ip.is_loopback() && !ip.is_unspecified() {
         names.push(ip.to_string())
@@ -26,16 +31,22 @@ pub fn generate(dir: &Path, ip: IpAddr) -> Result<()> {
     params.not_after = now + Duration::days(730);
     let key = rcgen::KeyPair::generate()?;
     let cert = params.self_signed(&key)?;
-    write(&dir.join("key.pem"), key.serialize_pem().as_bytes(), false)?;
-    write(&dir.join("cert.pem"), cert.pem().as_bytes(), false)
+    Ok((cert.pem(), key.serialize_pem()))
 }
 
 pub fn server(cert: &Path, key: &Path) -> Result<(TlsAcceptor, String)> {
-    let certs = rustls_pemfile::certs(&mut BufReader::new(File::open(cert)?))
-        .collect::<Result<Vec<_>, _>>()?;
+    from_pem(
+        BufReader::new(File::open(cert)?),
+        BufReader::new(File::open(key)?),
+    )
+}
+pub fn from_pem(
+    mut cert: impl std::io::BufRead,
+    mut key: impl std::io::BufRead,
+) -> Result<(TlsAcceptor, String)> {
+    let certs = rustls_pemfile::certs(&mut cert).collect::<Result<Vec<_>, _>>()?;
     let pin = fingerprint(certs.first().context("证书文件为空")?.as_ref());
-    let secret = rustls_pemfile::private_key(&mut BufReader::new(File::open(key)?))?
-        .context("没有可用私钥")?;
+    let secret = rustls_pemfile::private_key(&mut key)?.context("没有可用私钥")?;
     let cfg = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(certs, secret)?;

@@ -1,0 +1,266 @@
+'use strict';
+(() => {
+  const {report, lock, register}=window.settingsUI;
+  const actions={
+    create:['创建网络','创建并启动','将申请系统网卡权限，并在虚拟 IP 上开放受密码保护的终端。'],
+    join:['加入网络','加入并启动','仅加入可信网络。将申请系统网卡权限，并在虚拟 IP 上开放终端。'],
+    configure:['修改网络','保存并启动','保留网络密钥，使用新地址启动。'],
+    start:['启动组网','启动','请在设备上批准网卡权限。下次启动 LiteLink 将自动恢复组网。'],
+    stop:['停止组网','停止','断开当前网络并关闭自动恢复。通过虚拟网络访问时，此页面也会断开。'],
+    invite:['查看加入令牌','显示令牌','令牌允许其他设备加入网络，请勿公开分享。'],
+    forget:['退出网络','退出并删除配置','只删除本机的组网配置。重新加入需要令牌，其他成员不受影响。']
+  };
+  const phases={starting:'正在申请权限',assigning:'正在分配 IP',running:'网卡已启动',failed:'启动失败',stopping:'正在停止',stopped:'已停止'};
+  let tab='', data, host, generation, mode, timer, epoch=0, saving=false, hideTimer;
+  const text=(id,value)=>{$(id).textContent=value};
+  function hideInvite(){
+    clearTimeout(hideTimer);
+    $('invite-value').value='';
+    show('invite-box',false);
+  }
+  function leave(){
+    epoch++;
+    clearTimeout(timer);
+    hideInvite();
+    tab='';
+    data=host=mode=null;
+    $('net-form').reset();
+    $('host-form').reset();
+    $('discovered').replaceChildren();
+    show('net-form',false);
+    for(const id of ['net-summary','net-options','net-guide','discovery','host-form'])show(id,false);
+    text('net-warning','');
+    text('engine','');
+    text('access-info','');
+  }
+  function enter(id){
+    if(!['network','hosting'].includes(id))return;
+    tab=id;
+    text('net-phase','正在读取');
+    text('net-intro','');
+    load();
+  }
+  async function load(){
+    const current=epoch;
+    clearTimeout(timer);
+    if(!tab || document.hidden || saving)return;
+    try {
+      const r=await fetch('/'+tab);
+      if(epoch!==current || saving)return;
+      if(r.status===401)return signedOut('登录已失效，请重新登录。');
+      if(!r.ok)throw Error();
+      const info=await r.json();
+      if(epoch!==current || saving)return;
+      if(info.instance!==settings.instance)return signedOut('入口已重启，请重新登录。');
+      if(tab==='network')render(info);
+      else renderHost(info);
+    }catch{
+      if(epoch===current){
+        text('net-phase','状态未知');
+        report('无法读取当前状态，请检查入口连接。',true);
+      }
+    }finally{
+      if(epoch===current && tab==='network' && !saving && !document.hidden)
+        timer=setTimeout(load,2500);
+    }
+  }
+  function render(info){
+    if(data && info.revision<data.revision)return;
+    if(data && info.generation!==data.generation && !saving){
+      hideInvite();
+      if(mode){mode=null;$('net-form').reset();report('网络状态已改变，请重新操作。',true);}
+    }
+    data=info;
+    const {configured,phase,seed,ip,report:routes,address,resume,error}=info;
+    const ready=phase==='running';
+    const idle=['failed','stopped'].includes(phase);
+    text('net-phase',configured?phases[phase]:'未组网');
+    $('net-phase').dataset.phase=phase;
+    text('net-intro',!configured?'第一台设备创建网络，其他设备使用同一个令牌加入。':
+      ready?'网卡已启动。设备互通情况请查看下方路由。':
+      phase==='starting'?'等待本机授权与引擎启动，可能需要几秒钟。':
+      phase==='assigning'?'等待可达的网络成员分配地址。请确认引导设备已启动且地址可达。':'组网与终端可独立运行。');
+    show('net-options',!configured && !mode);
+    show('net-guide',!configured && !mode);
+    show('net-summary',configured && !mode);
+    show('net-form',!!mode);
+    show('discovery',!mode && ready);
+    text('net-warning',error||'');
+    text('engine','LiteLink '+info.version+'  ·  EasyTier '+info.engine+'  ·  TCP / UDP 11010');
+    if(!configured)return;
+    text('virtual-ip',routes.ip || '—');
+    text('peer-count',ready?String(routes.devices.length):'—');
+    text('saved-seed',seed);
+    text('saved-ip',ip || '自动分配');
+    text('mesh-web',address?'https://'+address:'未开放');
+    text('resume',resume?'自动恢复组网':'保持停止');
+    show('start-network',idle);
+    show('edit-network',idle);
+    show('forget-network',idle);
+    show('stop-network',phase!=='stopping' && (!idle || resume));
+    text('stop-network',idle?'取消自动恢复':'停止组网');
+    if(!ready)return;
+    const rows=routes.devices.map(device=>{
+      const row=document.createElement('div');
+      row.className='registration row';
+      const desc=document.createElement('div');
+      const name=document.createElement('strong');
+      name.textContent=device.name||'未命名设备';
+      const ipText=document.createElement('code');
+      ipText.textContent=device.ip;
+      desc.append(name,ipText);
+      const btn=document.createElement('button');
+      const index=settings.peers.findIndex(p=>p.address.split(':')[0]===device.ip);
+      btn.textContent=index<0?'登记':'选择设备';
+      btn.onclick=()=>{
+        if(index<0)register(device);
+        else{$('settings').close();select(index+1);}
+      };
+      row.append(desc,btn);
+      return row;
+    });
+    $('discovered').replaceChildren(...rows);
+    if(!rows.length)text('discovered','尚未发现其他设备。请确认引导地址可达，并在另一台设备上加入网络。');
+  }
+  function action(id){
+    if(!data||saving)return;
+    hideInvite();
+    mode=id;
+    generation=data.generation;
+    report();
+    $('net-form').reset();
+    const plan=['join','create','configure'].includes(id);
+    const joining=id==='join';
+    const [title,submit,tip]=actions[id];
+    text('network-action',title);
+    text('net-submit',submit);
+    text('net-explain',tip);
+    show('join-field',joining);
+    $('join-value').required=joining;
+    for(const el of ['seed-field','seed-help','ip-field'])show(el,plan);
+    $('seed').required=plan&&!joining;
+    text('seed-label',joining?'替换引导地址（可选）':'引导地址');
+    text('seed-help',joining?'留空使用令牌中的地址。':'填写其他成员可达的引导设备域名或 IP。完整地址支持 udp:// 和 tcp://。');
+    if(id==='configure'){
+      $('seed').value=data.seed;
+      $('fixed-ip').value=data.ip||'';
+    }
+    render(data);
+    $(joining?'join-value':plan?'seed':'net-password').focus();
+  }
+  for(const id of ['create','join','start','stop','invite','forget','edit']){
+    $(id+'-network').onclick=()=>action(id==='edit'?'configure':id);
+  }
+  $('net-back').onclick=()=>{mode=null;$('net-form').reset();render(data);report();};
+  $('hide-invite').onclick=hideInvite;
+  $('copy-invite').onclick=async()=>{
+    try{await navigator.clipboard.writeText($('invite-value').value);report('令牌已复制，请注意剪贴板安全。');}
+    catch{$('invite-value').select();report('请手动复制选中的令牌。');}
+  };
+  $('net-form').onsubmit=e=>{
+    e.preventDefault();
+    const change={action:mode};
+    if(['create','join','configure'].includes(mode)){
+      let seed=$('seed').value.trim();
+      if(seed && !seed.includes('://'))seed='udp://'+seed;
+      if(seed && !/:\d+$/.test(seed))seed+=':11010';
+      change.seed=seed||null;
+      change.ip=$('fixed-ip').value.trim()||null;
+      if(mode==='join')change.token=$('join-value').value.trim();
+    }
+    save({generation,change},$('net-password'));
+  };
+  function renderHost(info){
+    host=info;
+    text('access-info','主入口 '+info.listen+(info.extra?' · 额外入口 '+info.extra:'')+
+      (info.elevated?'。管理员模式仅允许回环地址。':'')+(info.warning?' 上次保存的额外入口未能启动。':''));
+    $('host-address').value=info.extra||'';
+    show('host-form',true);
+    hostMode();
+  }
+  function hostMode(){
+    const op=$('host-mode').value;
+    const cert=op==='generate'||op==='import';
+    show('address-field',op==='listen');
+    show('cert-ip-field',op==='generate');
+    show('cert-fields',op==='import');
+    for(const id of ['cert-file','key-file'])$(id).required=op==='import';
+    $('host-password').value='';
+    $('host-submit').disabled=cert && host.external;
+    text('host-tip',cert?(host.external?'本次启动已通过命令行指定证书，请移除启动参数后再更改。':
+      '更新后新连接将使用新证书，请重新核对并更新其他入口保存的指纹。'):
+      op==='shutdown'?'将关闭本机所有网页入口、终端和当前组网进程。':'');
+    text('host-submit',op==='shutdown'?'关闭 LiteLink':'应用设置');
+  }
+  $('host-mode').onchange=hostMode;
+  $('host-form').onsubmit=async e=>{
+    e.preventDefault();
+    if(!host || saving)return;
+    const op=$('host-mode').value;
+    const change={action:op};
+    if(op==='listen')change.address=$('host-address').value.trim()||null;
+    if(op==='generate')change.ip=$('cert-ip').value.trim()||null;
+    const originalHost=host;
+    if(op==='import'){
+      const cert=$('cert-file').files[0],key=$('key-file').files[0];
+      if(!cert||!key||cert.size+key.size>100000)return report('证书与私钥合计不得超过 100 KB。',true);
+      try{change.cert=await cert.text();change.key=await key.text();}
+      catch{return report('无法读取证书文件。',true);}
+    }
+    if(host!==originalHost || tab!=='hosting')return;
+    if(op!=='listen'&&!confirm(op==='shutdown'?'确认关闭当前 LiteLink？':'确认替换当前 HTTPS 证书？'))return;
+    save({revision:host.revision,change},$('host-password'));
+  };
+  async function save(payload,input){
+    if(saving || !tab)return;
+    const current=++epoch;
+    clearTimeout(timer);
+    saving=true;
+    lock(true);
+    $('host-mode').disabled=true;
+    report('正在提交…');
+    const body=JSON.stringify({...payload,instance:settings.instance,password:input.value});
+    input.value='';
+    try{
+      const result=await fetch('/'+tab,{method:'POST',headers:{'Content-Type':'application/json'},body});
+      if(current!==epoch)return;
+      if(result.status===401)return signedOut('登录已失效，请重新登录。');
+      if(!result.ok){
+        const invalid=tab==='network'?'请检查令牌、引导地址和固定私网 IP。':'请检查监听地址、证书、私钥或运行权限。';
+        return report(({400:invalid,422:invalid,403:'请核对当前入口密码。',409:'配置已改变或地址被占用，请刷新后重试。',413:'提交内容过大。',429:'验证次数过多，请稍后再试。'})[result.status]||'保存失败，请检查配置目录权限。',true);
+      }
+      const info=await result.json();
+      if(current!==epoch)return;
+      if(tab==='network'){
+        mode=null;
+        $('net-form').reset();
+        const token=info.invite;
+        delete info.invite;
+        render(info);
+        if(token){
+          $('invite-value').value=token;
+          show('invite-box',true);
+          hideTimer=setTimeout(hideInvite,60000);
+        }
+        report(payload.change.action==='forget'?'已退出本机网络。':'');
+        $('settings').querySelector('.settings-body').scrollTop=0;
+      }else{
+        $('host-form').reset();
+        renderHost(info);
+        if(settings)settings.pin=info.pin;
+        report(payload.change.action==='shutdown'?'已请求关闭，请查看本机进程。':'已应用。当前证书指纹可在「本机」查看。');
+      }
+    }catch{report('未能确认操作结果，请检查本机网络与服务状态。',true);}
+    finally{
+      saving=false;
+      lock(false);
+      $('host-mode').disabled=false;
+      if(current===epoch && tab==='network' && !document.hidden)timer=setTimeout(load,800);
+    }
+  }
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){clearTimeout(timer);hideInvite();}
+    else if(tab==='network')load();
+  });
+  window.networkPanel={enter,leave};
+})();

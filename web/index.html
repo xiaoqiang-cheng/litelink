@@ -10,11 +10,13 @@
 <script defer src="/vendor/addon-fit.js"></script>
 <script defer src="/app.js"></script>
 <script defer src="/settings.js"></script>
+<script defer src="/network.js"></script>
 </head>
 <body>
 <header>
  <div class="brand"><svg viewBox="0 0 40 40" width="32" height="32" fill="none" stroke="currentColor" stroke-width="4"><path d="M16 24l8-8M13 19l-4 4a7 7 0 0 0 10 10l5-5M27 21l4-4A7 7 0 0 0 21 7l-5 5"/></svg> LiteLink</div>
  <span id="where"></span>
+ <button id="open-network" hidden aria-haspopup="dialog"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="18" r="3"/><circle cx="19" cy="18" r="3"/><path d="m10 8-4 7m8-7 4 7M8 18h8"/></svg>组网</button>
  <button id="open-settings" hidden aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 6h4m4 0h10M3 18h10m4 0h4"/><circle cx="9" cy="6" r="2.5"/><circle cx="15" cy="18" r="2.5"/></svg>设置</button><button id="logout" hidden>退出登录</button>
 </header>
 <main>
@@ -25,10 +27,15 @@
    <rect x="119" y="21" width="62" height="54" rx="13" fill="#165ae6"/>
    <path d="M134 38l10 10-10 10M150 58h15" stroke="white" stroke-linecap="round" stroke-width="3.5"/>
   </svg>
-  <h1>连接私人终端</h1>
-  <p>输入当前入口设备的访问密码</p>
+  <h1 id="login-heading">连接私人终端</h1>
+  <p id="login-hint">输入当前入口设备的访问密码</p>
+  <div id="first-use" hidden>
+   <label id="code-field">首次设置码<input id="setup-code" autocomplete="off" type="password" maxlength="64" placeholder="来自本机的首次设置链接"></label>
+   <label>设备名称<input id="setup-name" autocomplete="off" maxlength="128"></label>
+  </div>
   <label>访问密码<input id="password" type="password" required autocomplete="current-password" maxlength="256"></label>
-  <button class="primary" type="submit">登录</button>
+  <label hidden id="repeat-field">确认密码<input id="setup-confirm" type="password" maxlength="256" autocomplete="new-password"></label>
+  <button class="primary" type="submit" id="sign-in">登录</button>
   <p role="alert" id="error"></p>
  </form>
  <section id="workspace" hidden>
@@ -54,8 +61,10 @@
  <div class="settings-layout">
   <div id="categories" role="group" aria-label="设置分类">
    <button data-page="entry" aria-pressed="true">本机</button>
+   <button data-page="network" aria-pressed="false">组网</button>
    <button data-page="peers" aria-pressed="false">目标设备</button>
    <button data-page="security" aria-pressed="false">访问密码</button>
+   <button data-page="hosting" aria-pressed="false">服务</button>
   </div>
   <div class="settings-body">
    <section id="entry">
@@ -71,6 +80,84 @@
      <code id="pin"></code>
      <p>在其他入口添加本机时，请通过可信渠道核对指纹。</p>
     </div>
+   </section>
+   <section id="network" hidden>
+    <div class="row"><h2>私人网络</h2><span id="net-phase" class="pill" role="status">正在读取</span></div>
+    <p id="net-intro">创建网络后，把加入令牌发给你信任的设备。</p>
+    <div id="net-options" hidden>
+     <button id="create-network"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8m-4-4h8"/></svg><span>创建网络<small>第一台设备生成加入令牌</small></span></button>
+     <button id="join-network"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h12m-5-5 5 5-5 5M14 3h6v18h-6"/></svg><span>加入网络<small>粘贴其他设备生成的令牌</small></span></button>
+    </div>
+    <div id="net-guide" hidden>
+     <h3>哪台设备适合创建网络？</h3>
+     <p>跨互联网连接时，优先选择有公网地址的服务器。同一局域网内可以直接用电脑的内网 IP。</p>
+    </div>
+    <div id="net-summary" hidden>
+     <div class="facts">
+      <div><small>本机虚拟 IP</small><b id="virtual-ip"></b></div>
+      <div><small>已发现设备</small><b id="peer-count"></b></div>
+     </div>
+     <dl>
+      <dt>引导地址</dt><dd id="saved-seed"></dd>
+      <dt>地址分配</dt><dd id="saved-ip"></dd>
+      <dt>网络内入口</dt><dd id="mesh-web"></dd>
+      <dt>下次启动</dt><dd id="resume"></dd>
+     </dl>
+     <div class="actions">
+      <button id="start-network" class="primary">启动组网</button>
+      <button id="stop-network">停止组网</button>
+      <button id="invite-network">查看令牌</button>
+      <button id="edit-network">修改网络</button>
+      <button id="forget-network" class="danger">退出网络</button>
+     </div>
+    </div>
+    <div id="invite-box" hidden>
+     <div class="row"><strong>加入令牌</strong><button id="hide-invite">隐藏</button></div>
+     <p>令牌包含网络密钥，请通过可信渠道发送，勿公开分享。</p>
+     <input id="invite-value" readonly aria-label="加入令牌" autocomplete="off">
+     <button id="copy-invite">复制令牌</button>
+    </div>
+    <p id="net-warning" role="alert"></p>
+    <form id="net-form" hidden>
+     <div class="row"><h2 id="network-action"></h2><button type="button" id="net-back">取消</button></div>
+     <label id="join-field" hidden>加入令牌<input type="password" id="join-value" autocomplete="off" placeholder="litelink1.…" maxlength="1500"></label>
+     <label id="seed-field"><span id="seed-label">引导地址</span><input id="seed" maxlength="300" placeholder="udp://vpn.example.com:11010" spellcheck="false" autocomplete="off"></label>
+     <p id="seed-help">填写其他成员能访问的本机域名或 IP，默认使用 UDP 11010 端口。</p>
+     <label id="ip-field">固定虚拟 IPv4（可选）<input id="fixed-ip" maxlength="15" placeholder="留空自动分配，例如 10.83.0.1" autocomplete="off"></label>
+     <p id="net-explain"></p>
+     <label>当前入口密码<input type="password" id="net-password" required maxlength="256" autocomplete="current-password"></label>
+     <button class="primary" id="net-submit">确认</button>
+    </form>
+    <div id="discovery" hidden>
+     <h3>发现的设备</h3>
+     <p>设备来自实时路由。首次连接请先核对证书指纹并登记。</p>
+     <div id="discovered"></div>
+    </div>
+    <p id="engine"></p>
+   </section>
+   <section id="hosting" hidden>
+    <div class="row"><h2>网页服务</h2><a target="_blank" rel="noopener" href="/licenses">依赖许可 ↗</a></div>
+    <p id="access-info"></p>
+    <form id="host-form">
+     <label>操作<select id="host-mode">
+      <option value="listen">设置额外监听地址</option>
+      <option value="generate">生成并启用自签证书</option>
+      <option value="import">导入并启用 HTTPS 证书</option>
+      <option value="shutdown">关闭 LiteLink</option>
+     </select></label>
+     <div id="address-field">
+      <label>本机 IP 和端口<input id="host-address" placeholder="192.168.1.20:8443" autocomplete="off" maxlength="64"></label>
+      <p>用于手机访问。请选本机的具体局域网地址，留空关闭额外入口。只允许可信来源通过防火墙。</p>
+     </div>
+     <label id="cert-ip-field" hidden>证书中的 IP（可选）<input id="cert-ip" placeholder="默认使用当前监听 IP" autocomplete="off"></label>
+     <div id="cert-fields" hidden>
+      <label>PEM 证书链<input type="file" id="cert-file" accept=".pem,.crt,.cer"></label>
+      <label>PEM 私钥<input type="file" id="key-file" accept=".pem,.key"></label>
+     </div>
+     <p id="host-tip"></p>
+     <label>当前入口密码<input type="password" id="host-password" required autocomplete="current-password" maxlength="256"></label>
+     <button class="primary" id="host-submit">应用设置</button>
+    </form>
    </section>
    <section id="peers" hidden>
     <div id="peer-list">

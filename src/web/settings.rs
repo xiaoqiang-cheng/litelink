@@ -38,7 +38,7 @@ fn view(app: &App, live: &Live) -> View {
         revision: live.revision,
         name: live.profile.name.clone(),
         listen: app.listen,
-        pin: app.pin.clone(),
+        pin: app.tls.read().unwrap().1.clone(),
         peers: live.profile.peers.clone(),
     }
 }

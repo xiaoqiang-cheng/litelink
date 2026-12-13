@@ -64,7 +64,7 @@ def source():
         for p in paths:
             rel = p.relative_to(ROOT)
             if (p.is_symlink() or not p.is_file() or "__pycache__" in rel.parts
-                    or p.name in {".env", ".DS_Store", "device.json", "network.toml"}):
+                    or p.name in {".env", ".DS_Store", "device.json", "network.json", "web-access.json"}):
                 continue
             if p.suffix in {".pem", ".key", ".pyc", ".log"}:
                 continue

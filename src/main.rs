@@ -1,5 +1,6 @@
 mod config;
 mod mesh;
+mod platform;
 mod pty;
 mod tls;
 mod web;
@@ -36,9 +37,14 @@ struct Options {
 
 #[derive(Subcommand)]
 enum Action {
+    #[command(hide = true)]
+    MeshWorker {
+        #[arg(allow_hyphen_values = true)]
+        endpoint: String,
+    },
     /// 初始化本机密码和 HTTPS 证书
     Init,
-    /// 仅启动浏览器终端
+    /// 启动 Web 服务，不自动打开浏览器
     Serve,
     /// 修改密码，重启 Web 服务后生效
     Passwd,
@@ -76,6 +82,9 @@ async fn shutdown() {
 async fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let args = Options::parse();
+    if let Some(Action::MeshWorker { endpoint }) = &args.action {
+        return mesh::worker(endpoint).await;
+    }
     if matches!(args.action, Some(Action::Licenses)) {
         print!("{}", include_str!("../THIRD_PARTY.txt"));
         return Ok(());
@@ -118,7 +127,8 @@ async fn main() -> Result<()> {
         _ => {}
     }
     let file = dir.join("device.json");
-    let mut profile = if file.try_exists()? {
+    let fresh = !file.try_exists()?;
+    let mut profile = if !fresh {
         ensure!(
             !matches!(args.action, Some(Action::Init)),
             "已初始化，请使用 passwd 修改密码"
@@ -126,18 +136,25 @@ async fn main() -> Result<()> {
         Profile::read(&file)?
     } else {
         ensure!(
-            matches!(args.action, Some(Action::Init) | None),
+            matches!(args.action, Some(Action::Init | Action::Serve) | None),
             "请先运行 litelink init"
         );
         let name = args
             .name
             .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
-        let p = Profile::create(name)?;
-        if args.cert.is_none() {
+        if args.cert.is_none()
+            && !dir.join("cert.pem").try_exists()?
+            && !dir.join("identity.pem").try_exists()?
+        {
             tls::generate(&dir, args.listen.ip())?;
         }
-        p.save(&file)?;
-        p
+        if matches!(args.action, Some(Action::Init)) {
+            let p = Profile::create(name)?;
+            config::write(&file, &serde_json::to_vec_pretty(&p)?, false)?;
+            p
+        } else {
+            Profile::pending(name)?
+        }
     };
     match args.action {
         Some(Action::Passwd) => profile.password()?,
@@ -151,9 +168,15 @@ async fn main() -> Result<()> {
             });
         }
         _ => {
-            let cert = args.cert.unwrap_or_else(|| dir.join("cert.pem"));
-            let key = args.key.unwrap_or_else(|| dir.join("key.pem"));
-            let (acceptor, pin) = tls::server(&cert, &key)?;
+            let external = args.cert.is_some();
+            let identity = dir.join("identity.pem");
+            let (acceptor, pin) = if let (Some(cert), Some(key)) = (args.cert, args.key) {
+                tls::server(&cert, &key)?
+            } else if identity.try_exists()? {
+                tls::server(&identity, &identity)?
+            } else {
+                tls::server(&dir.join("cert.pem"), &dir.join("key.pem"))?
+            };
             println!("设备 {}\n证书 SHA-256 {pin}", profile.name);
             if matches!(args.action, Some(Action::Init)) {
                 return Ok(());
@@ -166,7 +189,20 @@ async fn main() -> Result<()> {
             if elevated {
                 eprintln!("管理员权限，仅允许回环测试，请勿转发此端口。");
             }
-            return web::serve(profile, file, pin, acceptor, args.listen).await;
+            return web::serve(
+                profile,
+                file,
+                web::Launch {
+                    pin,
+                    tls: acceptor,
+                    address: args.listen,
+                    elevated,
+                    external,
+                    fresh,
+                    open: args.action.is_none(),
+                },
+            )
+            .await;
         }
     };
     profile.save(&file)?;

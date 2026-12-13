@@ -70,6 +70,26 @@ def run(folder):
     assert res.status == 204
     res.read()
     headers["Cookie"] = res.getheader("Set-Cookie").split(";")[0]
+    # Verify an additional endpoint binds before the UI reports success.
+    def listen(address, expected):
+        conn.request("GET", "/hosting", headers=headers)
+        live = json.loads(conn.getresponse().read())
+        body = dict(instance=live["instance"], revision=live["revision"], password=password,
+                    change=dict(action="listen", address=address))
+        conn.request("POST", "/hosting", json.dumps(body), headers)
+        res = conn.getresponse()
+        assert res.status == expected, res.status
+        res.read()
+    listen(addr, 409)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        extra = "127.0.0.1:" + str(probe.getsockname()[1])
+    listen(extra, 200)
+    check = http.client.HTTPSConnection(extra, context=ctx, timeout=5)
+    check.request("GET", "/settings")
+    assert check.getresponse().status == 401
+    check.close()
+    listen(None, 200)
     conn.request("GET", "/settings", headers=headers)
     data = json.loads(conn.getresponse().read())
     assert data["name"] == "entry" and data["peers"] == [target]

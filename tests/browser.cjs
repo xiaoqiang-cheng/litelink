@@ -14,6 +14,7 @@ const token=()=>randomBytes(24).toString('base64url');
 function prepare(name,peers){
   const dir=path.join(tmp,name);
   fs.mkdirSync(dir);
+  if(name==='office')execFileSync(bin,['--dir',dir,'--seed','udp://vpn.example.com:11010','create'],{windowsHide:true,stdio:'ignore'});
   const password=token(),salt=token();
   const hash=pbkdf2Sync(password,salt,600000,32,'sha256').toString('base64url');
   fs.writeFileSync(path.join(dir,'device.json'),JSON.stringify({name,salt,hash,peers}));
@@ -33,6 +34,99 @@ function prepare(name,peers){
     })
   });
 }
+async function firstUse(browser){
+  const dir=path.join(tmp,'onboarding');
+  fs.mkdirSync(dir);
+  const child=spawn(bin,['--dir',dir,'--listen','127.0.0.1:0','serve'],{cwd:dir,windowsHide:true,stdio:['ignore','pipe','inherit']});
+  children.push(child);
+  const url=await new Promise((resolve,reject)=>{
+    let s='';
+    const timer=setTimeout(()=>reject(Error('no setup link')),12000);
+    child.stdout.on('data',bytes=>{
+      s+=bytes;
+      const match=s.match(/https:\/\/127\.0\.0\.1:\d+\/#setup=[A-Za-z0-9_-]{32}/);
+      if(match){clearTimeout(timer);resolve(match[0]);}
+    });
+  });
+  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:375,height:740}});
+  const page=await context.newPage();
+  page.setDefaultTimeout(12000);
+  page.on('pageerror',err=>console.error(err.message));
+  await page.goto(url);
+  await page.waitForSelector('#first-use:visible');
+  assert(!page.url().includes('#setup'));
+  const host=new URL(url).origin;
+  for(const route of ['/network','/hosting']){
+    assert.equal((await context.request.get(host+route)).status(),401);
+  }
+  const password=token();
+  await page.fill('#setup-name','办公室电脑');
+  await page.fill('#password',password);
+  await page.fill('#setup-confirm',password);
+  await page.click('#sign-in');
+  await page.waitForSelector('#create-network');
+  const measure=async()=>assert(await page.evaluate(()=>{
+    const d=document.querySelector('.settings-body');
+    return d.scrollWidth<=d.clientWidth+1 && document.documentElement.scrollWidth<=innerWidth+1;
+  }));
+  await measure();
+  if(process.env.LITELINK_SCREENSHOTS)await page.screenshot({path:'.tools/network-mobile.png'});
+  await page.click('#create-network');
+  await page.fill('#seed','file:///not-valid');
+  await page.fill('#net-password',password);
+  await page.click('#net-submit');
+  await page.waitForSelector('#settings-message.problem');
+  await page.click('#net-back');
+  await page.click('#join-network');
+  await measure();
+  await page.fill('#join-value','invalid-token');
+  await page.fill('#net-password',password);
+  await page.click('#net-submit');
+  await page.waitForSelector('#settings-message.problem');
+  assert(!fs.existsSync(path.join(dir,'network.json')));
+  await page.click('#net-back');
+  await page.setViewportSize({width:1080,height:800});
+  if(process.env.LITELINK_SCREENSHOTS)await page.screenshot({path:'.tools/network-desktop.png'});
+  await page.click('[data-page=hosting]');
+  await page.waitForSelector('#host-form:visible');
+  const initial=await (await context.request.get(host+'/hosting')).json();
+  await page.selectOption('#host-mode','generate');
+  await page.fill('#host-password',password);
+  page.once('dialog',dlg=>dlg.accept());
+  await page.click('#host-submit');
+  await page.waitForFunction(()=>document.querySelector('#settings-message').textContent.includes('已应用'));
+  const rotated=await (await context.request.get(host+'/hosting')).json();
+  assert.notEqual(rotated.pin,initial.pin);
+  assert(fs.existsSync(path.join(dir,'identity.pem')));
+  assert(!JSON.stringify(rotated).includes('PRIVATE KEY'));
+  await page.selectOption('#host-mode','import');
+  await page.setInputFiles('#cert-file',path.join(dir,'cert.pem'));
+  await page.setInputFiles('#key-file',path.join(dir,'key.pem'));
+  await page.fill('#host-password',password);
+  page.once('dialog',dlg=>dlg.accept());
+  const saved=page.waitForResponse(r=>r.url()===host+'/hosting' && r.request().method()==='POST');
+  await page.click('#host-submit');
+  const imported=await (await saved).json();
+  assert.equal(imported.pin,initial.pin);
+  const setup=await context.request.post(host+'/network',{data:{
+    instance:initial.instance,generation:1,password,change:{action:'create',seed:'udp://x:11010'}
+  },headers:{Origin:'https://bad.invalid'}});
+  assert.equal(setup.status(),403);
+  assert(!fs.existsSync(path.join(dir,'network.json')));
+  await page.click('#dismiss');
+  await page.click('#open-network');
+  await page.waitForSelector('#create-network');
+  const shutdown=await context.request.post(host+'/hosting',{headers:{Origin:host},
+    data:{password,instance:imported.instance,revision:imported.revision,change:{action:'shutdown'}}});
+  assert.equal(shutdown.status(),200);
+  await context.close();
+  if(child.exitCode===null) await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('shutdown timeout')),8000);
+    child.once('exit',()=>{clearTimeout(timer);resolve()});
+  });
+  assert.equal(child.exitCode,0);
+  console.log('PASS: onboarding, anonymous access denied, create/join validation, certificate renewal, mobile layout');
+}
 async function run(){
   let browser;
   try{
@@ -40,6 +134,31 @@ async function run(){
     const peer={name:'office',pin:target.pin,address:target.address};
     const gate=await prepare('entry',[peer,{...peer,name:'mismatch',pin:'0'.repeat(64)}]);
     browser=await chromium.launch({executablePath:process.argv[3],headless:true});
+    // A CLI-created network should be manageable without starting a real adapter.
+    const office=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:375,height:740}});
+    const managed=await office.newPage();
+    managed.setDefaultTimeout(11000);
+    await managed.goto(target.url);
+    await managed.fill('#password',target.password);
+    await managed.click('#sign-in');
+    await managed.click('#open-network');
+    await managed.waitForSelector('#start-network');
+    assert.equal(await managed.textContent('#saved-seed'),'udp://vpn.example.com:11010');
+    assert.equal((await (await office.request.get(target.url+'network')).json()).invite,null);
+    await managed.click('#invite-network');
+    await managed.fill('#net-password',target.password);
+    await managed.click('#net-submit');
+    await managed.waitForSelector('#invite-box');
+    assert((await managed.inputValue('#invite-value')).startsWith('litelink1.'));
+    await managed.click('#hide-invite');
+    assert.equal(await managed.inputValue('#invite-value'),'');
+    await managed.click('#forget-network');
+    await managed.fill('#net-password',target.password);
+    await managed.click('#net-submit');
+    await managed.waitForSelector('#create-network');
+    assert(!fs.existsSync(path.join(target.dir,'network.json')));
+    await office.close();
+    await firstUse(browser);
     const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:392,height:780}});
     const page=await ctx.newPage();
     page.setDefaultTimeout(11000);

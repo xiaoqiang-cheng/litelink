@@ -16,6 +16,7 @@
     editing=-1;
   }
   function page(id) {
+    window.networkPanel?.leave();
     resetForms();
     report();
     for(const btn of $('categories').children) {
@@ -23,6 +24,7 @@
       btn.setAttribute('aria-pressed',String(chosen));
       show(btn.dataset.page,chosen);
     }
+    window.networkPanel?.enter(id);
     $('device-name').value=settings.name;
     $('listen').textContent=settings.listen;
     $('pin').replaceChildren(...settings.pin.match(/.{8}/g).map(group=>{
@@ -99,8 +101,10 @@
       report('未能确认保存结果，请重新打开设置核对。',true);
     } finally { lock(false); }
   }
-  $('open-settings').onclick=async()=>{
-    const btn=$('open-settings');
+  $('open-settings').onclick=()=>openPanel('entry');
+  $('open-network').onclick=()=>openPanel('network');
+  async function openPanel(id) {
+    const btn=id==='network'?$('open-network'):$('open-settings');
     btn.disabled=true;
     try {
       const r=await fetch('/settings');
@@ -109,14 +113,23 @@
       const data=await r.json();
       if(!settings) return;
       if(data.instance!==settings.instance || data.revision!==settings.revision) renderDevices(data);
-      page('entry');
+      if(dialog.open)return;
       dialog.showModal();
+      page(id);
     } catch {status('读取设置失败，请重试。');}
     finally {btn.disabled=false;}
   };
   $('dismiss').onclick=()=>dialog.close();
   dialog.oncancel=e=>{if(busy)e.preventDefault()};
+  window.settingsUI={report,lock,register(peer){
+    page('peers');
+    edit(-1);
+    $('peer-name').value=peer.name||peer.ip;
+    $('peer-address').value=peer.ip+':8443';
+    $('peer-pin').focus();
+  }};
   dialog.onclose=()=>{
+    window.networkPanel?.leave();
     resetForms();
     $('registrations').replaceChildren();
     $('listen').textContent=$('pin').textContent='';

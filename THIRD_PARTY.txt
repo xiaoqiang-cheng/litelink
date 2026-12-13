@@ -1,4 +1,4 @@
-LiteLink 0.2.0 · Dependency notices
+LiteLink 0.3.0 · Dependency notices
 EasyTier 2.6.4, LGPL-3.0. Local modifications are documented in third_party/README.md.
 Upstream source: https://github.com/EasyTier/EasyTier/tree/v2.6.4
 The LiteLink source archive contains the modified EasyTier source and rebuild instructions.

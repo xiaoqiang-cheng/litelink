@@ -37,3 +37,7 @@ network.toml
 /third_party/deps/thunk/
 /third_party/deps/windivert-rust/
 /third_party/deps/*/.github/
+
+network.json
+web-access.json
+identity.pem

@@ -13,12 +13,12 @@ cleanup(){
   for log in "$tmp"/*.log; do
     [[ -f "$log" ]] && grep -E 'EasyTier|^虚拟地址|^Error:' "$log" || true
   done
-  rm -f "$tmp"/{a,b}.log "$tmp"/{a,b}/network.toml
+  rm -f "$tmp"/{a,b}.log "$tmp"/{a,b}/network.json
   rmdir "$tmp"/{a,b} "$tmp" 2>/dev/null || true
 }
 trap cleanup EXIT
 ip link set lo up
-unshare -n sleep 90 &
+unshare -n sleep 150 &
 child=$!
 children+=("$child")
 sleep .2
@@ -30,6 +30,7 @@ ip link set uplink0 up
 "${other[@]}" ip link set lo up
 "${other[@]}" ip addr add 192.0.2.2/24 dev uplink1
 "${other[@]}" ip link set uplink1 up
+python3 "$(dirname "$0")/network.py" "$bin" "$child"
 token=$("$bin" --dir "$tmp/a" --ip 10.83.0.1 --seed udp://192.0.2.1:11010 create | grep '^litelink1\.')
 # Enter the token at a local pseudo-terminal as the interactive CLI expects.
 printf '%s\n' "$token" | python3 -c '
