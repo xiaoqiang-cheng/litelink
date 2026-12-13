@@ -23,8 +23,8 @@ def start(folder, name, peers):
     password = secrets.token_urlsafe()
     salt = secrets.token_urlsafe()
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 600000, 32)
-    (path / "device.json").write_text(json.dumps(dict(Name=name, Salt=salt,
-        Hash=base64.urlsafe_b64encode(digest).decode().rstrip("="), Peers=peers)))
+    (path / "device.json").write_text(json.dumps(dict(name=name, salt=salt,
+        hash=base64.urlsafe_b64encode(digest).decode().rstrip("="), peers=peers)))
     subprocess.run([BIN, "--dir", path, "new-cert"], check=True, stdout=subprocess.DEVNULL)
     prefix = []
     address = "127.0.0.1:0"
@@ -39,7 +39,7 @@ def start(folder, name, peers):
     proc.stdout.readline()
     pin = proc.stdout.readline().split()[-1].decode()
     address = proc.stdout.readline().decode().split("https://")[1].split("/")[0]
-    return dict(Name=name, Pin=pin, Address=address), password, path
+    return dict(name=name, pin=pin, address=address), password, path
 
 
 def send(sock, opcode, body):
@@ -59,9 +59,9 @@ def read(stream):
 
 
 def run(folder):
-    target, remote, _ = start(folder, "office", None)
+    target, remote, _ = start(folder, "office", [])
     entry, password, path = start(folder, "entry", [target])
-    addr = entry["Address"]
+    addr = entry["address"]
     ctx = ssl.create_default_context(cafile=str(path / "cert.pem"))
     conn = http.client.HTTPSConnection(addr, context=ctx, timeout=10)
     headers = {"Content-Type": "application/json", "Origin": "https://" + addr}
@@ -70,12 +70,26 @@ def run(folder):
     assert res.status == 204
     res.read()
     headers["Cookie"] = res.getheader("Set-Cookie").split(";")[0]
-    conn.request("GET", "/devices", headers=headers)
-    assert json.loads(conn.getresponse().read()) == ["entry", "office"]
+    conn.request("GET", "/settings", headers=headers)
+    data = json.loads(conn.getresponse().read())
+    assert data["name"] == "entry" and data["peers"] == [target]
+    assert set(data) == {"instance", "name", "listen", "pin", "peers", "revision"}
+    instance = data["instance"]
+    def change(revision, name, server=instance):
+        body = json.dumps({"instance": server, "revision": revision, "change": {"action": "rename", "name": name}})
+        conn.request("POST", "/settings", body, headers)
+        res = conn.getresponse()
+        res.read()
+        return res.status
+    assert change(data["revision"], "wrong-instance", "another") == 409
+    assert change(data["revision"], "new-entry") == 200
+    assert change(data["revision"], "stale") == 409
+    assert json.loads((path / "device.json").read_text())["name"] == "new-entry"
+    revision = data["revision"] + 1
     with socket.create_connection(("127.0.0.1", int(addr.split(":")[1])), timeout=10) as tcp:
         with ctx.wrap_socket(tcp, server_hostname="127.0.0.1") as ws:
             key = base64.b64encode(os.urandom(16)).decode()
-            ws.sendall((f"GET /terminal?device=1 HTTP/1.1\r\nHost: {addr}\r\n"
+            ws.sendall((f"GET /terminal?device=1&revision={revision}&instance={instance} HTTP/1.1\r\nHost: {addr}\r\n"
                         f"Origin: https://{addr}\r\nCookie: {headers['Cookie']}\r\n"
                         "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
                         f"Sec-WebSocket-Key: {key}\r\n\r\n").encode())
@@ -97,7 +111,7 @@ def run(folder):
             ws.settimeout(4)
             assert stream.read(2048) == b"" or not stream.read(1)
             stream.close()
-    print("PASS: HTTPS, legacy profiles, pinned relay, real shell, resize, logout")
+    print("PASS: HTTPS, settings, stale write rejection, pinned relay, real shell, resize, logout")
 
 
 with tempfile.TemporaryDirectory() as folder:

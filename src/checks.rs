@@ -5,16 +5,25 @@ use crate::{
 use std::net::Ipv4Addr;
 
 #[test]
-fn go_profile_can_be_read_without_rewriting_it() {
+fn profile_roundtrip_and_password_rotation() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("device.json");
-    let legacy = r#"{"Name":"test","Salt":"test-salt","Hash":"j5DKMb0J62H6F6qrWhnuK1x928yAYhb6txNAC6A0Gyg","Peers":null}"#;
-    std::fs::write(&file, legacy).unwrap();
-    let p = Profile::read(&file).unwrap();
-    assert!(p.peers.is_empty());
+    std::fs::write(&file,r#"{"name":"Test","salt":"initial","hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","peers":[]}"#).unwrap();
+    let mut p = Profile::read(&file).unwrap();
+    assert!(p.set_password("too-short").is_err());
+    p.set_password("test-profile-23").unwrap();
+    p.save(&file).unwrap();
+    let mut p = Profile::read(&file).unwrap();
     assert!(p.verify(b"test-profile-23"));
-    assert!(!p.verify(b"not-the-password"));
-    assert_eq!(std::fs::read_to_string(file).unwrap(), legacy);
+    p.set_password("changed-pass-22").unwrap();
+    assert!(!p.verify(b"test-profile-23"));
+    assert!(p.verify(b"changed-pass-22"));
+    p.peers.push(Peer {
+        name: p.name.clone(),
+        address: "10.83.0.2:8443".parse().unwrap(),
+        pin: "0".repeat(64),
+    });
+    assert!(p.validate().is_err());
 }
 #[test]
 fn private_destination_and_certificate_required() {
@@ -42,24 +51,4 @@ fn never_replace_cert_on_init() {
     let (_, pin) = tls::server(&cert, &key).unwrap();
     assert!(tls::generate(dir.path(), ip).is_err());
     assert_eq!(tls::server(&cert, &key).unwrap().1, pin);
-}
-
-#[test]
-fn litelink_prefers_its_own_config_and_falls_back_per_service() {
-    use crate::config::default_dir;
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let new = base.join("LiteLink");
-    let old = base.join("LinkMesh");
-    assert_eq!(default_dir(base, false).unwrap(), new);
-    std::fs::create_dir(&old).unwrap();
-    std::fs::write(old.join("network.toml"), "").unwrap();
-    assert_eq!(default_dir(base, true).unwrap(), old);
-    assert_eq!(default_dir(base, false).unwrap(), new);
-    std::fs::write(old.join("device.json"), "").unwrap();
-    assert_eq!(default_dir(base, false).unwrap(), old);
-    std::fs::create_dir(&new).unwrap();
-    std::fs::write(new.join("device.json"), "").unwrap();
-    assert_eq!(default_dir(base, false).unwrap(), new);
-    assert_eq!(default_dir(base, true).unwrap(), old);
 }

@@ -1,3 +1,4 @@
+mod settings;
 use crate::{
     config::{Peer, Profile, random},
     pty, tls,
@@ -25,12 +26,13 @@ use serde::Deserialize;
 use std::{
     collections::HashMap,
     net::SocketAddr,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
+    sync::{RwLock, Semaphore},
     time::timeout,
 };
 use tokio_rustls::{TlsAcceptor, client::TlsStream};
@@ -46,7 +48,11 @@ const SHORT: Duration = Duration::from_secs(10);
 const COOKIE_PREFIX: &str = "__Host-litelink=";
 type App = Arc<Service>;
 struct Service {
-    profile: Arc<Profile>,
+    instance: String,
+    live: RwLock<settings::Live>,
+    file: PathBuf,
+    pin: String,
+    listen: SocketAddr,
     auth: Mutex<Auth>,
     slots: Arc<Semaphore>,
     verifying: Arc<Semaphore>,
@@ -59,9 +65,13 @@ struct Auth {
     active: HashMap<String, (Instant, CancellationToken)>,
 }
 impl Service {
-    fn new(profile: Profile) -> App {
-        Arc::new(Self {
-            profile: Arc::new(profile),
+    fn new(profile: Profile, file: PathBuf, pin: String, listen: SocketAddr) -> Result<App> {
+        Ok(Arc::new(Self {
+            instance: random::<16>()?,
+            live: RwLock::new(settings::Live::new(profile)),
+            file,
+            pin,
+            listen,
             auth: Mutex::new(Auth {
                 window: Instant::now(),
                 attempts: 0,
@@ -71,9 +81,9 @@ impl Service {
             verifying: Arc::new(Semaphore::new(2)),
             authenticating: Arc::new(Semaphore::new(8)),
             closing: CancellationToken::new(),
-        })
+        }))
     }
-    async fn authenticate(&self, pass: String) -> Result<(), Status> {
+    async fn authenticate(&self, pass: String) -> Result<CancellationToken, Status> {
         if pass.is_empty() || pass.len() > 256 {
             return Err(Status::UNAUTHORIZED);
         }
@@ -93,15 +103,18 @@ impl Service {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Status::TOO_MANY_REQUESTS)?;
-        let profile = self.profile.clone();
+        let (profile, credentials) = {
+            let live = self.live.read().await;
+            (live.profile.clone(), live.credentials.clone())
+        };
         let ok = tokio::task::spawn_blocking(move || {
             let _guard = permit;
             profile.verify(pass.as_bytes())
         })
         .await
         .unwrap_or(false);
-        if ok {
-            Ok(())
+        if ok && !credentials.is_cancelled() {
+            Ok(credentials)
         } else {
             Err(Status::UNAUTHORIZED)
         }
@@ -129,9 +142,12 @@ struct Password {
     password: String,
 }
 async fn login(State(app): State<App>, Json(request): Json<Password>) -> Result<Response, Status> {
-    app.authenticate(request.password).await?;
+    let credentials = app.authenticate(request.password).await?;
     let key = random::<32>().map_err(|_| Status::INTERNAL_SERVER_ERROR)?;
     let mut auth = app.auth.lock().unwrap();
+    if credentials.is_cancelled() {
+        return Err(Status::UNAUTHORIZED);
+    }
     auth.active.retain(|_, (start, _)| start.elapsed() < HOUR);
     if auth.active.len() >= 32 {
         return Err(Status::TOO_MANY_REQUESTS);
@@ -168,13 +184,6 @@ async fn logout(State(app): State<App>, h: HeaderMap) -> Response {
     )
         .into_response()
 }
-async fn devices(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec<String>>, Status> {
-    app.session(&headers)?;
-    let mut names = vec![app.profile.name.clone()];
-    names.extend(app.profile.peers.iter().map(|p| p.name.clone()));
-    Ok(Json(names))
-}
-
 pub async fn close(ws: &mut WebSocket, code: u16) {
     let _ = timeout(
         SHORT,
@@ -193,7 +202,9 @@ fn socket(ws: WebSocketUpgrade) -> WebSocketUpgrade {
 }
 #[derive(Deserialize)]
 struct Destination {
+    instance: String,
     device: usize,
+    revision: u64,
 }
 async fn terminal(
     State(app): State<App>,
@@ -202,9 +213,20 @@ async fn terminal(
     ws: WebSocketUpgrade,
 ) -> Result<Response, Status> {
     let session = app.session(&headers)?;
-    if dest.device > app.profile.peers.len() {
-        return Err(Status::NOT_FOUND);
-    }
+    let target = {
+        let live = app.live.read().await;
+        if dest.instance != app.instance || dest.revision != live.revision {
+            return Err(Status::CONFLICT);
+        }
+        if let Some(i) = dest.device.checked_sub(1) {
+            Some((
+                live.profile.peers.get(i).ok_or(Status::NOT_FOUND)?.clone(),
+                live.routes[i].clone(),
+            ))
+        } else {
+            None
+        }
+    };
     let permit = app
         .slots
         .clone()
@@ -215,8 +237,9 @@ async fn terminal(
         tokio::select! {
             _=session.cancelled()=>{},
             _=async{
-                if dest.device==0{pty::run(ws).await}
-                else{relay(ws,&app.profile.peers[dest.device-1]).await}
+                if let Some((peer,revoked))=target {
+                    tokio::select!{ _=revoked.cancelled()=>{}, _=relay(ws,&peer)=>{} }
+                } else {pty::run(ws).await}
             }=>{}
         }
     }))
@@ -232,10 +255,10 @@ async fn bridge(State(app): State<App>, ws: WebSocketUpgrade) -> Response {
         let Ok(Some(Ok(Message::Text(pass)))) = timeout(SHORT, socket.recv()).await else {
             return;
         };
-        if app.authenticate(pass.to_string()).await.is_err() {
+        let Ok(credentials) = app.authenticate(pass.to_string()).await else {
             close(&mut socket, 4401).await;
             return;
-        }
+        };
         drop(permit);
         let Ok(_guard) = app.slots.clone().try_acquire_owned() else {
             close(&mut socket, 4503).await;
@@ -243,6 +266,7 @@ async fn bridge(State(app): State<App>, ws: WebSocketUpgrade) -> Response {
         };
         tokio::select! {
             _=app.closing.cancelled()=>{},
+            _=credentials.cancelled()=>{},
             _=timeout(HOUR,pty::run(socket))=>{},
         }
     })
@@ -363,17 +387,30 @@ fn routes(app: App) -> Router {
         )
         .route("/login", post(login))
         .route("/logout", post(logout))
-        .route("/devices", get(devices))
+        .route(
+            "/settings",
+            get(settings::get_settings).post(settings::update),
+        )
+        .route(
+            "/settings.js",
+            file!("settings.js", "text/javascript; charset=utf-8"),
+        )
         .route("/terminal", get(terminal))
         .route("/bridge", get(bridge))
         .layer(DefaultBodyLimit::max(2048))
         .layer(middleware::from_fn(protect))
         .with_state(app)
 }
-pub async fn serve(profile: Profile, tls: TlsAcceptor, address: SocketAddr) -> Result<()> {
-    let app = Service::new(profile);
-    let router = routes(app.clone());
+pub async fn serve(
+    profile: Profile,
+    file: PathBuf,
+    pin: String,
+    tls: TlsAcceptor,
+    address: SocketAddr,
+) -> Result<()> {
     let listener = TcpListener::bind(address).await?;
+    let app = Service::new(profile, file, pin, listener.local_addr()?)?;
+    let router = routes(app.clone());
     println!(
         "浏览器入口 https://{}/  ·  Ctrl+C 停止",
         listener.local_addr()?

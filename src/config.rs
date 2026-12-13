@@ -35,8 +35,8 @@ pub fn write(file: &Path, data: &[u8], replace: bool) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Peer {
     pub name: String,
     pub address: SocketAddr,
@@ -57,21 +57,16 @@ impl Peer {
     }
 }
 fn valid_name(s: &str) -> bool {
-    !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
+    !s.is_empty() && s.trim() == s && s.len() <= 128 && !s.chars().any(char::is_control)
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub name: String,
     salt: String,
     hash: String,
-    // Go emits null for a nil slice.
-    #[serde(default, deserialize_with = "peers_or_empty")]
     pub peers: Vec<Peer>,
-}
-fn peers_or_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Peer>, D::Error> {
-    Ok(Option::<Vec<Peer>>::deserialize(d)?.unwrap_or_default())
 }
 impl Profile {
     pub fn create(name: String) -> Result<Self> {
@@ -88,12 +83,15 @@ impl Profile {
     pub fn password(&mut self) -> Result<()> {
         let pass = rpassword::prompt_password("设置本机 Web 密码（至少 12 个字符） > ")?;
         ensure!(
-            pass.chars().count() >= 12 && pass.len() <= 256 && !pass.trim().is_empty(),
-            "密码应至少 12 个字符，最多 256 字节"
-        );
-        ensure!(
             pass == rpassword::prompt_password("确认密码 > ")?,
             "密码不一致"
+        );
+        self.set_password(&pass)
+    }
+    pub fn set_password(&mut self, pass: &str) -> Result<()> {
+        ensure!(
+            pass.chars().count() >= 12 && pass.len() <= 256 && !pass.trim().is_empty(),
+            "密码应至少 12 个字符，最多 256 字节"
         );
         self.salt = random::<24>()?;
         let mut derived = [0u8; 32];
@@ -121,7 +119,7 @@ impl Profile {
             )
             .is_ok()
     }
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         ensure!(
             valid_name(&self.name)
                 && !self.salt.is_empty()
@@ -131,6 +129,11 @@ impl Profile {
         ensure!(
             self.peers.len() <= 64 && self.peers.iter().all(Peer::valid),
             "请检查目标设备名、私网地址和证书指纹，最多 64 台"
+        );
+        let mut names = std::collections::HashSet::from([&self.name]);
+        ensure!(
+            self.peers.iter().all(|peer| names.insert(&peer.name)),
+            "设备名重复"
         );
         Ok(())
     }
@@ -143,7 +146,9 @@ impl Profile {
     }
     pub fn save(&self, file: &Path) -> Result<()> {
         self.validate()?;
-        write(file, &serde_json::to_vec_pretty(self)?, true)
+        let data = serde_json::to_vec_pretty(self)?;
+        ensure!(data.len() < 65536, "设备配置过大");
+        write(file, &data, true)
     }
 }
 #[cfg(unix)]
@@ -176,17 +181,4 @@ pub fn elevated() -> Result<bool> {
         ensure!(ok != 0, "无法读取进程权限");
         Ok(result.TokenIsElevated != 0)
     }
-}
-
-/// Resolve Web and mesh profiles independently. Never copy passwords, certificates
-/// or network keys between the privileged and ordinary user directories.
-pub fn default_dir(base: &Path, mesh: bool) -> Result<std::path::PathBuf> {
-    let current = base.join("LiteLink");
-    let old = base.join("LinkMesh");
-    let file = if mesh { "network.toml" } else { "device.json" };
-    if !current.join(file).try_exists()? && old.join(file).try_exists()? {
-        eprintln!("继续使用旧配置目录 {}", old.display());
-        return Ok(old);
-    }
-    Ok(current)
 }

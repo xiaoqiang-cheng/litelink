@@ -30,7 +30,7 @@ ip link set uplink0 up
 "${other[@]}" ip link set lo up
 "${other[@]}" ip addr add 192.0.2.2/24 dev uplink1
 "${other[@]}" ip link set uplink1 up
-token=$("$bin" --dir "$tmp/a" --ip 10.83.0.1 --seed udp://192.0.2.1:11010 create | grep '^link1\.')
+token=$("$bin" --dir "$tmp/a" --ip 10.83.0.1 --seed udp://192.0.2.1:11010 create | grep '^litelink1\.')
 # Enter the token at a local pseudo-terminal as the interactive CLI expects.
 printf '%s\n' "$token" | python3 -c '
 import os,pty,sys,select,time

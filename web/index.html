@@ -9,11 +9,13 @@
 <script defer src="/vendor/xterm.js"></script>
 <script defer src="/vendor/addon-fit.js"></script>
 <script defer src="/app.js"></script>
+<script defer src="/settings.js"></script>
 </head>
 <body>
 <header>
  <div class="brand"><svg viewBox="0 0 40 40" width="32" height="32" fill="none" stroke="currentColor" stroke-width="4"><path d="M16 24l8-8M13 19l-4 4a7 7 0 0 0 10 10l5-5M27 21l4-4A7 7 0 0 0 21 7l-5 5"/></svg> LiteLink</div>
- <span id="where"></span><button id="logout" hidden>退出登录</button>
+ <span id="where"></span>
+ <button id="open-settings" hidden aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 6h4m4 0h10M3 18h10m4 0h4"/><circle cx="9" cy="6" r="2.5"/><circle cx="15" cy="18" r="2.5"/></svg>设置</button><button id="logout" hidden>退出登录</button>
 </header>
 <main>
  <form id="login" hidden>
@@ -44,4 +46,60 @@
   </article>
  </section>
 </main>
+<dialog id="settings" aria-labelledby="settings-heading">
+ <div class="settings-head">
+  <h2 id="settings-heading">设置</h2>
+  <button id="dismiss" aria-label="关闭设置" title="关闭设置">×</button>
+ </div>
+ <div class="settings-layout">
+  <div id="categories" role="group" aria-label="设置分类">
+   <button data-page="entry" aria-pressed="true">本机</button>
+   <button data-page="peers" aria-pressed="false">目标设备</button>
+   <button data-page="security" aria-pressed="false">访问密码</button>
+  </div>
+  <div class="settings-body">
+   <section id="entry">
+    <h2>入口设备</h2>
+    <p>这里的设置只影响当前登录的入口。</p>
+    <form id="rename">
+     <label>设备名称<input id="device-name" required maxlength="128" autocomplete="off"></label>
+     <button class="primary">保存名称</button>
+    </form>
+    <div class="identity">
+     <span>监听地址</span><code id="listen"></code>
+     <div class="row"><span>证书指纹 · SHA-256</span><button id="copy-pin">复制</button></div>
+     <code id="pin"></code>
+     <p>在其他入口添加本机时，请通过可信渠道核对指纹。</p>
+    </div>
+   </section>
+   <section id="peers" hidden>
+    <div id="peer-list">
+     <div class="row"><h2>目标设备</h2><button class="primary" id="add-peer">＋ 添加设备</button></div>
+     <p>只登记可由入口直接访问的设备。连接时仍需目标设备密码。</p>
+     <div id="registrations"></div>
+    </div>
+    <form id="peer-form" hidden>
+     <div class="row"><h2 id="peer-heading"></h2><button id="cancel-peer" type="button">返回列表</button></div>
+     <p>请核对目标设备的指纹。修改或移除登记会断开到该设备的终端。</p>
+     <label>设备名称<input id="peer-name" required autocomplete="off" maxlength="128" placeholder="办公室电脑"></label>
+     <label>私网 IP 和端口<input id="peer-address" required autocomplete="off" spellcheck="false" maxlength="64" placeholder="10.83.0.2:8443"></label>
+     <label>证书指纹 · SHA-256<input id="peer-pin" required autocomplete="off" spellcheck="false" maxlength="128" placeholder="粘贴目标设备的 64 位十六进制指纹"></label>
+     <label>当前入口密码<input id="peer-auth" type="password" required maxlength="256" autocomplete="current-password"></label>
+     <div class="row"><button class="primary">保存设备</button><button id="remove-peer" type="button" hidden>移除设备</button></div>
+    </form>
+   </section>
+   <section id="security" hidden>
+    <h2>修改入口密码</h2>
+    <p>保存后所有已登录的浏览器将退出，正在使用的终端也会断开。</p>
+    <form id="change-password">
+     <label>当前密码<input id="current" type="password" required maxlength="256" autocomplete="current-password"></label>
+     <label>新密码<input id="new-password" type="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="至少 12 个字符"></label>
+     <label>确认新密码<input id="confirm-password" type="password" required maxlength="256" autocomplete="new-password"></label>
+     <button class="primary">修改密码并退出</button>
+    </form>
+   </section>
+   <p id="settings-message" role="status"></p>
+  </div>
+ </div>
+</dialog>
 </body></html>

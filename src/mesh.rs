@@ -11,17 +11,20 @@ use std::{fs, net::Ipv4Addr, path::Path, time::Duration};
 use url::Url;
 
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 struct Invite {
     secret: String,
     seed: String,
 }
 
 impl Invite {
-    // Keep the original wire format and derived network name for existing peers.
     fn parse(token: &str) -> Result<Self> {
         ensure!(token.len() <= 1500, "组网令牌过长");
-        let raw = B64.decode(token.strip_prefix("link1.").context("未知组网令牌格式")?)?;
+        let raw = B64.decode(
+            token
+                .strip_prefix("litelink1.")
+                .context("未知组网令牌格式")?,
+        )?;
         serde_json::from_slice(&raw).map_err(|_| anyhow::anyhow!("组网令牌无效"))
     }
     fn render(&self, ip: Option<Ipv4Addr>, join: bool) -> Result<String> {
@@ -61,7 +64,7 @@ impl Invite {
             r#"{addr}
 listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]
 [network_identity]
-network_name = "link-{name}"
+network_name = "litelink-{name}"
 network_secret = "{}"
 [flags]
 private_mode = true
@@ -121,7 +124,7 @@ pub fn setup(dir: &Path, ip: Option<Ipv4Addr>, seed: Option<String>, join: bool)
         .context("无法创建网络配置，请检查权限或已有网络")?;
     if !join {
         println!(
-            "组网令牌含网络密钥，请保密保存并只分发给可信成员。\nlink1.{}",
+            "组网令牌含网络密钥，请保密保存并只分发给可信成员。\nlitelink1.{}",
             B64.encode(serde_json::to_vec(&invite)?)
         );
     }
@@ -190,6 +193,9 @@ mod tests {
             secret: random::<32>().unwrap(),
             seed: "udp://example.org:11010".into(),
         };
+        let token = format!("litelink1.{}", B64.encode(serde_json::to_vec(&v).unwrap()));
+        assert_eq!(Invite::parse(&token).unwrap().secret, v.secret);
+        assert!(Invite::parse(&token[4..]).is_err());
         let text = v.render(Some("10.83.0.1".parse().unwrap()), false).unwrap();
         let a = load(&text).unwrap();
         let b = load(&v.render(None, true).unwrap()).unwrap();

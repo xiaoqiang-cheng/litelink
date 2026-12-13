@@ -62,15 +62,6 @@ enum Action {
     Licenses,
 }
 
-fn cli() -> Options {
-    // Accept the original Go CLI's single-dash long options.
-    Options::parse_from(std::env::args_os().map(|arg| match arg.to_str() {
-        Some("-name" | "-listen" | "-cert" | "-key" | "-ip" | "-seed" | "-dir") => {
-            format!("-{}", arg.to_string_lossy()).into()
-        }
-        _ => arg,
-    }))
-}
 async fn shutdown() {
     #[cfg(unix)]
     if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -84,22 +75,17 @@ async fn shutdown() {
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let args = cli();
+    let args = Options::parse();
     if matches!(args.action, Some(Action::Licenses)) {
         print!("{}", include_str!("../THIRD_PARTY.txt"));
         return Ok(());
     }
     let dir = match args.dir {
         Some(d) => d,
-        None => config::default_dir(
-            directories::BaseDirs::new()
-                .context("没有用户配置目录")?
-                .config_dir(),
-            matches!(
-                args.action,
-                Some(Action::Mesh | Action::Create | Action::Join)
-            ),
-        )?,
+        None => directories::BaseDirs::new()
+            .context("没有用户配置目录")?
+            .config_dir()
+            .join("LiteLink"),
     };
     fs::create_dir_all(&dir)?;
     #[cfg(unix)]
@@ -180,7 +166,7 @@ async fn main() -> Result<()> {
             if elevated {
                 eprintln!("管理员权限，仅允许回环测试，请勿转发此端口。");
             }
-            return web::serve(profile, acceptor, args.listen).await;
+            return web::serve(profile, file, pin, acceptor, args.listen).await;
         }
     };
     profile.save(&file)?;

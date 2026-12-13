@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const show = (id, enabled) => { $(id).hidden = !enabled };
 $('where').textContent = location.host;
-let nodes = [], selected = 0, active;
+let nodes = [], selected = 0, active, settings;
 function status(text, live = false) {
   $('state').textContent = text;
   $('state').classList.toggle('live', live);
@@ -31,30 +31,51 @@ function select(i) {
   $('pass').required = i>0;
   $('hint').textContent = i ? '请求将通过当前入口转发。目标设备会单独验证密码。' : '以入口设备上运行 LiteLink 的用户身份打开终端。';
 }
+function signedOut(message='') {
+  if ($('settings').open) $('settings').close();
+  closeTerminal();
+  settings = null;
+  nodes = [];
+  $('devices').replaceChildren();
+  show('login',true);
+  for (const id of ['workspace','logout','open-settings']) show(id,false);
+  $('error').textContent = message;
+}
+function renderDevices(data) {
+  if (settings && settings.instance===data.instance && data.revision < settings.revision) return;
+  const previous = settings?.peers[selected-1];
+  settings = data;
+  nodes = [data.name, ...data.peers.map(p=>p.name)];
+  const next = previous ? data.peers.findIndex(p=>p.address===previous.address && p.pin===previous.pin && p.name===previous.name)+1 : 0;
+  $('devices').replaceChildren(...nodes.map((name,i)=>{
+    const btn = document.createElement('button');
+    btn.textContent = name;
+    if(!i) {
+      const label = document.createElement('small');
+      label.textContent = '入口';
+      btn.append(label);
+    }
+    btn.onclick = () => select(i);
+    return btn;
+  }));
+  show('login',false);
+  for (const id of ['workspace','logout','open-settings']) show(id,true);
+  if (previous && !next) closeTerminal('设备登记已更新');
+  if (!active) select(next);
+  else {
+    selected=next;
+    $('title').textContent = $('target').textContent = nodes[next];
+    [...$('devices').children].forEach((btn,n)=>btn.setAttribute('aria-pressed',String(n===next)));
+  }
+}
 async function refresh() {
   try {
-    const r = await fetch('/devices');
-    if (!r.ok) throw Error();
-    nodes = await r.json();
-    $('devices').replaceChildren(...nodes.map((name,i)=>{
-      const btn = document.createElement('button');
-      btn.textContent = name;
-      if(!i) {
-        const label = document.createElement('small');
-        label.textContent = '入口';
-        btn.append(label);
-      }
-      btn.onclick = () => select(i);
-      return btn;
-    }));
-    show('login',false);
-    show('workspace',true);
-    show('logout',true);
-    select(0);
+    const r = await fetch('/settings');
+    if (!r.ok) return signedOut(r.status===401?'':'无法读取入口设置。');
+    renderDevices(await r.json());
+    return true;
   } catch {
-    show('login',true);
-    show('workspace',false);
-    show('logout',false);
+    signedOut('无法连接入口设备。');
   }
 }
 $('login').onsubmit = async e => {
@@ -109,7 +130,7 @@ $('connect').onsubmit = e => {
   show('stop',true);
   term.open($('screen'));
   status('正在连接…');
-  const socket = new WebSocket('wss://'+location.host+'/terminal?device='+selected);
+  const socket = new WebSocket('wss://'+location.host+'/terminal?device='+selected+'&revision='+settings.revision+'&instance='+settings.instance);
   socket.binaryType='arraybuffer';
   const sync = () => {
     if(active?.socket!==socket || !$('screen').clientHeight) return;
@@ -136,7 +157,17 @@ $('connect').onsubmit = e => {
   socket.onclose = async event => {
     if(active?.socket!==socket) return;
     closeTerminal(({4401:'目标拒绝访问，请检查密码或稍后重试',4410:'目标不可达或证书不匹配',4500:'终端启动失败'})[event.code]||'连接已结束');
-    try{if((await fetch('/devices')).status===401 && !active) await refresh()}catch{}
+    try {
+      const r=await fetch('/settings');
+      if(r.status===401 && settings) signedOut('登录已失效，请重新登录。');
+      else if(r.ok) {
+        const data=await r.json();
+        if(settings && (data.instance!==settings.instance || data.revision>settings.revision) && !$('settings').open) {
+          renderDevices(data);
+          status('设备信息有变动，请重新选择。');
+        }
+      }
+    } catch {}
   };
 };
 for(const [label,input] of Object.entries({'Esc':'\x1b','Tab':'\t','Ctrl C':'\x03','Ctrl D':'\x04','↑':'\x1b[A','↓':'\x1b[B','←':'\x1b[D','→':'\x1b[C'})) {
