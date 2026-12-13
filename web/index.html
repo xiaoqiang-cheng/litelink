@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LiteLink · 私人终端</title>
+<link rel="stylesheet" href="/vendor/xterm.css">
+<link rel="stylesheet" href="/style.css">
+<script defer src="/vendor/xterm.js"></script>
+<script defer src="/vendor/addon-fit.js"></script>
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+ <div class="brand"><svg viewBox="0 0 40 40" width="32" height="32" fill="none" stroke="currentColor" stroke-width="4"><path d="M16 24l8-8M13 19l-4 4a7 7 0 0 0 10 10l5-5M27 21l4-4A7 7 0 0 0 21 7l-5 5"/></svg> LiteLink</div>
+ <span id="where"></span><button id="logout" hidden>退出登录</button>
+</header>
+<main>
+ <form id="login" hidden>
+  <svg class="art" viewBox="0 0 300 96" aria-hidden="true" fill="none">
+   <g stroke="#aec7dd" stroke-dasharray="4 5"><path d="M0 48H300M62 48L113 10H222M62 48L113 86H222"/></g>
+   <g fill="#eaf2ff" stroke="#80a6de"><circle cx="222" cy="10" r="6"/><circle cx="222" cy="86" r="6"/><circle cx="62" cy="48" r="8"/></g>
+   <rect x="119" y="21" width="62" height="54" rx="13" fill="#165ae6"/>
+   <path d="M134 38l10 10-10 10M150 58h15" stroke="white" stroke-linecap="round" stroke-width="3.5"/>
+  </svg>
+  <h1>连接私人终端</h1>
+  <p>输入当前入口设备的访问密码</p>
+  <label>访问密码<input id="password" type="password" required autocomplete="current-password" maxlength="256"></label>
+  <button class="primary" type="submit">登录</button>
+  <p role="alert" id="error"></p>
+ </form>
+ <section id="workspace" hidden>
+  <aside><h2>我的设备</h2><div id="devices"></div></aside>
+  <article>
+   <div class="bar"><strong id="title"></strong><span id="state" role="status"></span><button id="stop" hidden>断开</button></div>
+   <div id="screen" hidden></div>
+   <form id="connect">
+    <div class="prompt">&gt;_</div><h2 id="target"></h2>
+    <p id="hint"></p>
+    <label id="extra" hidden>目标设备密码<input type="password" id="pass" autocomplete="off" maxlength="256"></label>
+    <button class="primary">打开终端</button>
+   </form>
+   <nav id="keys" hidden aria-label="终端快捷键"></nav>
+  </article>
+ </section>
+</main>
+</body></html>

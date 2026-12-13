@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.dll binary
+*.png binary
+*.jpg binary
+third_party/** linguist-vendored -whitespace
+web/vendor/** linguist-vendored -whitespace

@@ -1,0 +1,192 @@
+mod config;
+mod mesh;
+mod pty;
+mod tls;
+mod web;
+
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand};
+use config::{Peer, Profile};
+use std::{
+    fs,
+    net::{Ipv4Addr, SocketAddr},
+    path::PathBuf,
+};
+
+#[derive(Parser)]
+#[command(name = "litelink", version, about = "LiteLink · 私人组网与浏览器终端")]
+struct Options {
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    #[arg(long, default_value = "127.0.0.1:8443")]
+    listen: SocketAddr,
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long, requires = "key")]
+    cert: Option<PathBuf>,
+    #[arg(long, requires = "cert")]
+    key: Option<PathBuf>,
+    #[arg(long)]
+    seed: Option<String>,
+    #[arg(long)]
+    ip: Option<Ipv4Addr>,
+    #[command(subcommand)]
+    action: Option<Action>,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// 初始化本机密码和 HTTPS 证书
+    Init,
+    /// 仅启动浏览器终端
+    Serve,
+    /// 修改密码，重启 Web 服务后生效
+    Passwd,
+    /// 登记目标设备的私网地址和 SHA-256 证书指纹
+    Trust {
+        name: String,
+        address: SocketAddr,
+        pin: String,
+    },
+    /// 移除已登记设备
+    Forget { name: String },
+    /// 生成私人网络和成员令牌
+    Create,
+    /// 凭令牌加入网络
+    Join,
+    /// 仅启动内嵌 EasyTier 网络
+    Mesh,
+    /// 在空目录生成新的 HTTPS 证书和私钥，不覆盖已有文件
+    NewCert,
+    /// 查看依赖许可说明
+    Licenses,
+}
+
+fn cli() -> Options {
+    // Accept the original Go CLI's single-dash long options.
+    Options::parse_from(std::env::args_os().map(|arg| match arg.to_str() {
+        Some("-name" | "-listen" | "-cert" | "-key" | "-ip" | "-seed" | "-dir") => {
+            format!("-{}", arg.to_string_lossy()).into()
+        }
+        _ => arg,
+    }))
+}
+async fn shutdown() {
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {_ = term.recv()=>{},_ = tokio::signal::ctrl_c()=>{}}
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn main() -> Result<()> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let args = cli();
+    if matches!(args.action, Some(Action::Licenses)) {
+        print!("{}", include_str!("../THIRD_PARTY.txt"));
+        return Ok(());
+    }
+    let dir = match args.dir {
+        Some(d) => d,
+        None => config::default_dir(
+            directories::BaseDirs::new()
+                .context("没有用户配置目录")?
+                .config_dir(),
+            matches!(
+                args.action,
+                Some(Action::Mesh | Action::Create | Action::Join)
+            ),
+        )?,
+    };
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            dir.metadata()?.mode() & 0o022 == 0,
+            "配置目录不可允许组或其他用户写入"
+        );
+    }
+    match args.action {
+        Some(Action::NewCert) => {
+            tls::generate(&dir, args.listen.ip())?;
+            let (_, pin) = tls::server(&dir.join("cert.pem"), &dir.join("key.pem"))?;
+            println!(
+                "已在 {} 生成新证书。更新其他入口的登记指纹后再使用。\n证书 SHA-256 {pin}",
+                dir.display()
+            );
+            return Ok(());
+        }
+        Some(Action::Mesh) => return mesh::run(&dir).await,
+        Some(Action::Create | Action::Join) => {
+            return mesh::setup(
+                &dir,
+                args.ip,
+                args.seed,
+                matches!(args.action, Some(Action::Join)),
+            );
+        }
+        _ => {}
+    }
+    let file = dir.join("device.json");
+    let mut profile = if file.try_exists()? {
+        ensure!(
+            !matches!(args.action, Some(Action::Init)),
+            "已初始化，请使用 passwd 修改密码"
+        );
+        Profile::read(&file)?
+    } else {
+        ensure!(
+            matches!(args.action, Some(Action::Init) | None),
+            "请先运行 litelink init"
+        );
+        let name = args
+            .name
+            .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+        let p = Profile::create(name)?;
+        if args.cert.is_none() {
+            tls::generate(&dir, args.listen.ip())?;
+        }
+        p.save(&file)?;
+        p
+    };
+    match args.action {
+        Some(Action::Passwd) => profile.password()?,
+        Some(Action::Forget { name }) => profile.peers.retain(|p| p.name != name),
+        Some(Action::Trust { name, address, pin }) => {
+            profile.peers.retain(|p| p.name != name);
+            profile.peers.push(Peer {
+                name,
+                address,
+                pin: pin.to_ascii_lowercase(),
+            });
+        }
+        _ => {
+            let cert = args.cert.unwrap_or_else(|| dir.join("cert.pem"));
+            let key = args.key.unwrap_or_else(|| dir.join("key.pem"));
+            let (acceptor, pin) = tls::server(&cert, &key)?;
+            println!("设备 {}\n证书 SHA-256 {pin}", profile.name);
+            if matches!(args.action, Some(Action::Init)) {
+                return Ok(());
+            }
+            let elevated = config::elevated()?;
+            ensure!(
+                !elevated || args.listen.ip().is_loopback(),
+                "请使用普通账户运行非本机 Web 终端"
+            );
+            if elevated {
+                eprintln!("管理员权限，仅允许回环测试，请勿转发此端口。");
+            }
+            return web::serve(profile, acceptor, args.listen).await;
+        }
+    };
+    profile.save(&file)?;
+    println!("配置已保存，重启 Web 服务后生效。");
+    Ok(())
+}
+
+#[cfg(test)]
+mod checks;

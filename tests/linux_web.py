@@ -1,0 +1,109 @@
+"""Linux/macOS terminal smoke test. Python stdlib only, no default profile."""
+from pathlib import Path
+import base64
+import hashlib
+import http.client
+import json
+import os
+import secrets
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+
+BIN = Path(sys.argv[1]).resolve()
+PROCESSES = []
+
+
+def start(folder, name, peers):
+    path = folder / name
+    path.mkdir(mode=0o700)
+    password = secrets.token_urlsafe()
+    salt = secrets.token_urlsafe()
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 600000, 32)
+    (path / "device.json").write_text(json.dumps(dict(Name=name, Salt=salt,
+        Hash=base64.urlsafe_b64encode(digest).decode().rstrip("="), Peers=peers)))
+    subprocess.run([BIN, "--dir", path, "new-cert"], check=True, stdout=subprocess.DEVNULL)
+    prefix = []
+    address = "127.0.0.1:0"
+    if len(sys.argv) == 3:
+        if name == "office":
+            prefix = ["nsenter", "-n", "-t", str(int(sys.argv[2]))]
+            address = "10.83.0.2:0"
+        prefix += ["unshare", "--user", "--map-user=1000", "--map-group=1000", "--"]
+    proc = subprocess.Popen([*prefix, BIN, "--dir", path, "--listen", address, "serve"],
+                            stdout=subprocess.PIPE, env={**os.environ, "SHELL": "/bin/sh"})
+    PROCESSES.append(proc)
+    proc.stdout.readline()
+    pin = proc.stdout.readline().split()[-1].decode()
+    address = proc.stdout.readline().decode().split("https://")[1].split("/")[0]
+    return dict(Name=name, Pin=pin, Address=address), password, path
+
+
+def send(sock, opcode, body):
+    data = body.encode()
+    mask = os.urandom(4)
+    assert len(data) < 126
+    sock.sendall(bytes([128 | opcode, 128 | len(data)]) + mask +
+                 bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+
+def read(stream):
+    op, n = stream.read(2)
+    if n == 126:
+        n = struct.unpack(">H", stream.read(2))[0]
+    assert n <= 32768
+    return op & 15, stream.read(n)
+
+
+def run(folder):
+    target, remote, _ = start(folder, "office", None)
+    entry, password, path = start(folder, "entry", [target])
+    addr = entry["Address"]
+    ctx = ssl.create_default_context(cafile=str(path / "cert.pem"))
+    conn = http.client.HTTPSConnection(addr, context=ctx, timeout=10)
+    headers = {"Content-Type": "application/json", "Origin": "https://" + addr}
+    conn.request("POST", "/login", json.dumps({"password": password}), headers)
+    res = conn.getresponse()
+    assert res.status == 204
+    res.read()
+    headers["Cookie"] = res.getheader("Set-Cookie").split(";")[0]
+    conn.request("GET", "/devices", headers=headers)
+    assert json.loads(conn.getresponse().read()) == ["entry", "office"]
+    with socket.create_connection(("127.0.0.1", int(addr.split(":")[1])), timeout=10) as tcp:
+        with ctx.wrap_socket(tcp, server_hostname="127.0.0.1") as ws:
+            key = base64.b64encode(os.urandom(16)).decode()
+            ws.sendall((f"GET /terminal?device=1 HTTP/1.1\r\nHost: {addr}\r\n"
+                        f"Origin: https://{addr}\r\nCookie: {headers['Cookie']}\r\n"
+                        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                        f"Sec-WebSocket-Key: {key}\r\n\r\n").encode())
+            stream = ws.makefile("rb")
+            assert b" 101 " in stream.readline()
+            while stream.readline() not in (b"\r\n", b""):
+                pass
+            send(ws, 1, remote)
+            assert read(stream) == (1, b"ready")
+            send(ws, 1, json.dumps({"rows": 26, "cols": 118}))
+            send(ws, 2, "stty size; printf 'terminal-%s\\n' works\r")
+            data = b""
+            while b"terminal-works" not in data:
+                data += read(stream)[1]
+                assert len(data) < 32768
+            assert b"26 118" in data
+            conn.request("POST", "/logout", headers=headers)
+            assert conn.getresponse().status == 204
+            ws.settimeout(4)
+            assert stream.read(2048) == b"" or not stream.read(1)
+            stream.close()
+    print("PASS: HTTPS, legacy profiles, pinned relay, real shell, resize, logout")
+
+
+with tempfile.TemporaryDirectory() as folder:
+    try:
+        run(Path(folder))
+    finally:
+        for p in PROCESSES:
+            p.terminate()
+            p.wait(timeout=8)

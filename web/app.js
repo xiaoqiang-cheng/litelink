@@ -1,0 +1,150 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const show = (id, enabled) => { $(id).hidden = !enabled };
+$('where').textContent = location.host;
+let nodes = [], selected = 0, active;
+function status(text, live = false) {
+  $('state').textContent = text;
+  $('state').classList.toggle('live', live);
+}
+function closeTerminal(message='已断开') {
+  if (active) {
+    const old = active;
+    active = null;
+    old.observer.disconnect();
+    old.socket.close();
+    old.term.dispose();
+  }
+  $('screen').replaceChildren();
+  status(message);
+  for (const id of ['screen', 'stop', 'keys']) show(id, false);
+  show('connect', true);
+  $('pass').value = '';
+}
+function select(i) {
+  if (active && !confirm('切换设备会关闭当前终端，继续吗？')) return;
+  closeTerminal('未连接');
+  selected = i;
+  [...$('devices').children].forEach((btn,n) => btn.setAttribute('aria-pressed', String(n===i)));
+  $('title').textContent = $('target').textContent = nodes[i];
+  show('extra', i>0);
+  $('pass').required = i>0;
+  $('hint').textContent = i ? '请求将通过当前入口转发。目标设备会单独验证密码。' : '以入口设备上运行 LiteLink 的用户身份打开终端。';
+}
+async function refresh() {
+  try {
+    const r = await fetch('/devices');
+    if (!r.ok) throw Error();
+    nodes = await r.json();
+    $('devices').replaceChildren(...nodes.map((name,i)=>{
+      const btn = document.createElement('button');
+      btn.textContent = name;
+      if(!i) {
+        const label = document.createElement('small');
+        label.textContent = '入口';
+        btn.append(label);
+      }
+      btn.onclick = () => select(i);
+      return btn;
+    }));
+    show('login',false);
+    show('workspace',true);
+    show('logout',true);
+    select(0);
+  } catch {
+    show('login',true);
+    show('workspace',false);
+    show('logout',false);
+  }
+}
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  const btn = e.submitter || $('login').querySelector('button');
+  btn.disabled = true;
+  $('error').textContent = '';
+  try {
+    const body = JSON.stringify({password:$('password').value});
+    $('password').value = '';
+    const r = await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body});
+    if (r.ok) await refresh();
+    else $('error').textContent = r.status===429 ? '请求过多，请稍后再试。' : '无法登录，请检查访问密码。';
+  } catch { $('error').textContent='无法连接入口设备。' }
+  finally { btn.disabled = false }
+};
+$('logout').onclick = async () => {
+  closeTerminal();
+  try {
+    const r = await fetch('/logout',{method:'POST'});
+    if(!r.ok) throw Error();
+    location.reload();
+  } catch { alert('退出未确认，请关闭浏览器并检查网络。') }
+};
+$('stop').onclick = () => closeTerminal();
+const encoder = new TextEncoder();
+function fitKeyboard() {
+  const height = window.visualViewport?.height || innerHeight;
+  $('workspace').style.height = Math.max(200, height - (innerWidth <= 740 ? 76 : 116)) + 'px';
+}
+window.visualViewport?.addEventListener('resize',fitKeyboard);
+window.addEventListener('resize',fitKeyboard);
+fitKeyboard();
+function send(data) {
+  if (!active?.ready) return;
+  const bytes = encoder.encode(data);
+  if(active.socket.bufferedAmount + bytes.length > 1024*1024) {status('输入过长，请分段粘贴'); return}
+  for (let i=0; i<bytes.length; i+=16384) active.socket.send(bytes.subarray(i,i+16384));
+}
+$('connect').onsubmit = e => {
+  e.preventDefault();
+  if (active) return;
+  const term = new Terminal({
+    cursorBlink:true, fontSize:innerWidth<740?13:15, scrollback:2500,
+    fontFamily:'Consolas, Menlo, monospace',theme:{background:'#101928',foreground:'#e0e9fc',cursor:'#81d9b3'}
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  show('connect',false);
+  show('screen',true);
+  show('keys',true);
+  show('stop',true);
+  term.open($('screen'));
+  status('正在连接…');
+  const socket = new WebSocket('wss://'+location.host+'/terminal?device='+selected);
+  socket.binaryType='arraybuffer';
+  const sync = () => {
+    if(active?.socket!==socket || !$('screen').clientHeight) return;
+    fit.fit();
+    if(active.ready) socket.send(JSON.stringify({cols:Math.min(500,term.cols),rows:Math.min(250,term.rows)}));
+  };
+  const observer = new ResizeObserver(sync);
+  active = {socket,term,observer,ready:false};
+  observer.observe($('screen'));
+  socket.onopen = () => {
+    if(active?.socket!==socket) return;
+    if(selected) socket.send($('pass').value);
+    $('pass').value='';
+  };
+  term.onData(send);
+  socket.onmessage = event => {
+    if(active?.socket!==socket) return;
+    if(event.data === 'ready'){
+      active.ready = true;
+      status('已连接',true);
+      sync(); term.focus();
+    } else if(event.data instanceof ArrayBuffer) term.write(new Uint8Array(event.data));
+  };
+  socket.onclose = async event => {
+    if(active?.socket!==socket) return;
+    closeTerminal(({4401:'目标拒绝访问，请检查密码或稍后重试',4410:'目标不可达或证书不匹配',4500:'终端启动失败'})[event.code]||'连接已结束');
+    try{if((await fetch('/devices')).status===401 && !active) await refresh()}catch{}
+  };
+};
+for(const [label,input] of Object.entries({'Esc':'\x1b','Tab':'\t','Ctrl C':'\x03','Ctrl D':'\x04','↑':'\x1b[A','↓':'\x1b[B','←':'\x1b[D','→':'\x1b[C'})) {
+  const btn=document.createElement('button');
+  btn.textContent=label;
+  btn.onpointerdown=e=>e.preventDefault();
+  btn.onclick=()=>{send(input);active?.term.focus()};
+  $('keys').append(btn);
+}
+window.addEventListener('pagehide',()=>closeTerminal());
+refresh();

@@ -1,0 +1,221 @@
+//! The only boundary between LiteLink and the vendored EasyTier API.
+use crate::config::{fingerprint, random, write};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use easytier::{
+    common::config::{ConfigLoader, TomlConfigLoader},
+    instance::instance::Instance,
+};
+use serde::{Deserialize, Serialize};
+use std::{fs, net::Ipv4Addr, path::Path, time::Duration};
+use url::Url;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct Invite {
+    secret: String,
+    seed: String,
+}
+
+impl Invite {
+    // Keep the original wire format and derived network name for existing peers.
+    fn parse(token: &str) -> Result<Self> {
+        ensure!(token.len() <= 1500, "组网令牌过长");
+        let raw = B64.decode(token.strip_prefix("link1.").context("未知组网令牌格式")?)?;
+        serde_json::from_slice(&raw).map_err(|_| anyhow::anyhow!("组网令牌无效"))
+    }
+    fn render(&self, ip: Option<Ipv4Addr>, join: bool) -> Result<String> {
+        ensure!(
+            B64.decode(&self.secret).is_ok_and(|v| v.len() == 32),
+            "组网令牌无效"
+        );
+        let u = Url::parse(&self.seed).map_err(|_| anyhow::anyhow!("无效引导地址"))?;
+        ensure!(
+            matches!(u.scheme(), "tcp" | "udp")
+                && u.port().is_some_and(|p| p > 0)
+                && u.host_str().is_some_and(|h| !h.is_empty()
+                    && h.len() < 254
+                    && h.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')))
+                && self.seed
+                    == format!(
+                        "{}://{}:{}",
+                        u.scheme(),
+                        u.host_str().unwrap(),
+                        u.port().unwrap()
+                    ),
+            "引导地址格式应为 udp://域名或IPv4:端口"
+        );
+        let addr = match ip {
+            Some(addr) => {
+                ensure!(
+                    addr.is_private() && !matches!(addr.octets()[3], 0 | 255),
+                    "请指定可用的私网 IPv4"
+                );
+                format!("ipv4 = \"{addr}\"")
+            }
+            None => "dhcp = true".into(),
+        };
+        let name = &fingerprint(self.secret.as_bytes())[..16];
+        let mut text = format!(
+            r#"{addr}
+listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]
+[network_identity]
+network_name = "link-{name}"
+network_secret = "{}"
+[flags]
+private_mode = true
+enable_encryption = true
+encryption_algorithm = "aes-gcm"
+disable_upnp = true
+"#,
+            self.secret
+        );
+        if join {
+            text += &format!("[[peer]]\nuri = \"{}\"\n", self.seed);
+        }
+        Ok(text)
+    }
+}
+
+fn load(text: &str) -> Result<TomlConfigLoader> {
+    // Upstream TOML errors include the full input and therefore the network key.
+    let conf = TomlConfigLoader::new_from_str(text)
+        .map_err(|_| anyhow::anyhow!("network.toml 配置无效"))?;
+    let mut flags = conf.get_flags();
+    ensure!(
+        flags.private_mode && flags.enable_encryption && flags.encryption_algorithm == "aes-gcm",
+        "LiteLink 需要私有网络和 AES-GCM"
+    );
+    flags.disable_upnp = true;
+    conf.set_flags(flags);
+    let identity = conf.get_network_identity();
+    ensure!(
+        identity
+            .network_secret
+            .is_some_and(|s| B64.decode(&s).is_ok_and(|b| b.len() == 32)),
+        "缺少有效网络密钥"
+    );
+    ensure!(
+        conf.get_dhcp() || conf.get_ipv4().is_some(),
+        "缺少虚拟地址或 DHCP 配置"
+    );
+    Ok(conf)
+}
+pub fn setup(dir: &Path, ip: Option<Ipv4Addr>, seed: Option<String>, join: bool) -> Result<()> {
+    let invite = if join {
+        let mut v = Invite::parse(&rpassword::prompt_password("粘贴组网令牌 > ")?)?;
+        if let Some(s) = seed {
+            v.seed = s;
+        }
+        v
+    } else {
+        Invite {
+            secret: random::<32>()?,
+            seed: seed.context("请指定 --seed udp://域名或IPv4:11010")?,
+        }
+    };
+    let text = invite.render(ip, join)?;
+    load(&text)?;
+    write(&dir.join("network.toml"), text.as_bytes(), false)
+        .context("无法创建网络配置，请检查权限或已有网络")?;
+    if !join {
+        println!(
+            "组网令牌含网络密钥，请保密保存并只分发给可信成员。\nlink1.{}",
+            B64.encode(serde_json::to_vec(&invite)?)
+        );
+    }
+    println!("配置已写入。运行 litelink mesh 启动网络。");
+    Ok(())
+}
+#[cfg(windows)]
+fn driver() -> Result<tempfile::TempDir> {
+    let dir = tempfile::Builder::new().prefix("litelink-tun-").tempdir()?;
+    let path = dir.path().join("wintun.dll");
+    let bytes = include_bytes!("../third_party/EasyTier/easytier/third_party/x86_64/wintun.dll");
+    ensure!(
+        fingerprint(bytes) == "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce",
+        "驱动校验失败"
+    );
+    write(&path, bytes, false)?;
+    easytier::instance::virtual_nic::LINK_WINTUN
+        .set(path.canonicalize()?)
+        .map_err(|_| anyhow::anyhow!("驱动已初始化"))?;
+    Ok(dir)
+}
+
+pub async fn run(dir: &Path) -> Result<()> {
+    let path = dir.join("network.toml");
+    ensure!(
+        path.metadata().context("请先创建或加入网络")?.len() <= 65536,
+        "网络配置过大"
+    );
+    let cfg = load(&fs::read_to_string(path)?)?;
+    #[cfg(windows)]
+    let _driver = driver()?;
+    let mut node = Instance::new(cfg);
+    node.run()
+        .await
+        .map_err(|_| anyhow::anyhow!("EasyTier 启动失败，检查 TUN 权限、虚拟地址和监听端口"))?;
+    let ctx = node.get_global_ctx();
+    println!("内嵌 EasyTier {} 已启动。Ctrl+C 停止。", easytier::VERSION);
+    let mut ticks = tokio::time::interval(Duration::from_secs(3));
+    let mut last = None;
+    let closing = crate::shutdown();
+    tokio::pin!(closing);
+    loop {
+        tokio::select! {
+            _=&mut closing=>break,
+            _=node.wait()=>anyhow::bail!("EasyTier 已停止"),
+            _=ticks.tick()=>{
+                let ip=ctx.get_ipv4().map(|addr|addr.to_string()).unwrap_or_else(||"待分配".into());
+                let n=node.get_peer_manager().list_routes().await.len();
+                if last.as_ref()!=Some(&(ip.clone(),n)){
+                    println!("虚拟地址 {ip} · 对端路由 {n}");
+                    last=Some((ip,n));
+                }
+            }
+        }
+    }
+    node.clear_resources().await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parse_and_roundtrip() {
+        let mut v = Invite {
+            secret: random::<32>().unwrap(),
+            seed: "udp://example.org:11010".into(),
+        };
+        let text = v.render(Some("10.83.0.1".parse().unwrap()), false).unwrap();
+        let a = load(&text).unwrap();
+        let b = load(&v.render(None, true).unwrap()).unwrap();
+        assert_eq!(
+            a.get_network_identity().network_name,
+            b.get_network_identity().network_name
+        );
+        assert_eq!(a.get_ipv4().unwrap().address().octets(), [10, 83, 0, 1]);
+        assert!(!a.get_dhcp() && b.get_dhcp());
+        assert!(a.get_flags().private_mode && a.get_flags().enable_encryption);
+        assert!(load(&text.replace("aes-gcm", "xor")).is_err());
+        assert!(
+            !load(&(text + "\ninvalid syntax"))
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(&v.secret)
+        );
+        for bad in [
+            "file:///tmp/file",
+            "udp://x:1234\n[flags]",
+            "tcp://a:b@host:1",
+            "tcp://x:1234/a",
+        ] {
+            v.seed = bad.into();
+            assert!(v.render(None, true).is_err());
+        }
+    }
+}

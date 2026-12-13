@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: 1.95.0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  native:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: ubuntu-22.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+          - platform: windows-amd64
+            runner: windows-2025
+          - platform: darwin-arm64
+            runner: macos-15
+          - platform: darwin-amd64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install Rust and rustfmt
+        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler libprotobuf-dev iproute2 iputils-ping
+      - name: Install macOS protobuf
+        if: runner.os == 'macOS'
+        run: command -v protoc || brew install protobuf
+      - name: Install Windows protobuf
+        if: runner.os == 'Windows'
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3
+        with:
+          version: '29.3'
+          repo-token: ${{ github.token }}
+      - name: Check tools and formatting
+        run: |
+          protoc --version
+          cargo fmt --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ${{ matrix.platform }}
+      - name: Run Rust tests
+        run: cargo test --release --locked
+      - name: Build and verify distribution
+        run: python build.py
+      - name: Test HTTPS and terminal relay
+        if: runner.os != 'Windows'
+        run: python tests/linux_web.py target/release/litelink
+      - name: Test two isolated TUN nodes
+        if: matrix.platform == 'linux-amd64'
+        run: timeout 90s bash tests/mesh.sh target/release/litelink
+      - name: Test Windows browser terminal in Edge
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm install --no-save --ignore-scripts --no-package-lock playwright-core@1.56.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+          node tests/browser.cjs target/release/litelink.exe $edge
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: litelink-${{ matrix.platform }}
+          path: |
+            dist/rust/litelink-${{ matrix.platform }}.zip
+            dist/rust/litelink-source.zip
+            dist/rust/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
