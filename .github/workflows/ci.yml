@@ -45,16 +45,12 @@ jobs:
           python-version: '3.12'
       - name: Install Rust and rustfmt
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
+      - name: Install network test tools
+        if: matrix.platform == 'linux-amd64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y protobuf-compiler libprotobuf-dev iproute2 iputils-ping
-      - name: Install macOS protobuf
-        if: runner.os == 'macOS'
-        run: command -v protoc || brew install protobuf
-      - name: Install Windows protobuf
-        if: runner.os == 'Windows'
+          sudo apt-get install -y iproute2 iputils-ping
+      - name: Install prebuilt protoc
         uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3
         with:
           version: '29.3'
