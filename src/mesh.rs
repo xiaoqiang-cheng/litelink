@@ -17,6 +17,55 @@ struct Invite {
     seed: String,
 }
 
+pub const DEFAULT_PORT: u16 = 11010;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    #[default]
+    Both,
+    Tcp,
+    Udp,
+    Proxy,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listen {
+    pub port: u16,
+    pub transport: Transport,
+}
+
+impl Default for Listen {
+    fn default() -> Self {
+        Self {
+            port: DEFAULT_PORT,
+            transport: Transport::Both,
+        }
+    }
+}
+
+impl Listen {
+    fn endpoints(self) -> Result<String> {
+        ensure!(self.port >= 1024, "组网端口范围为 1024–65535");
+        if self.transport == Transport::Proxy {
+            // TLS terminates at the local HTTPS reverse proxy, never on a public ws listener.
+            return Ok(serde_json::to_string(&[format!(
+                "ws://127.0.0.1:{}/mesh",
+                self.port
+            )])?);
+        }
+        let mut endpoints = Vec::new();
+        if self.transport != Transport::Udp {
+            endpoints.push(format!("tcp://0.0.0.0:{}", self.port));
+        }
+        if self.transport != Transport::Tcp {
+            endpoints.push(format!("udp://0.0.0.0:{}", self.port));
+        }
+        Ok(serde_json::to_string(&endpoints)?)
+    }
+}
+
 impl Invite {
     fn parse(token: &str) -> Result<Self> {
         ensure!(token.len() <= 1500, "组网令牌过长");
@@ -27,29 +76,40 @@ impl Invite {
         )?;
         serde_json::from_slice(&raw).map_err(|_| anyhow::anyhow!("组网令牌无效"))
     }
-    fn render(&self, ip: Option<Ipv4Addr>, join: bool) -> Result<String> {
+    fn render(&self, ip: Option<Ipv4Addr>, join: bool, listen: Listen) -> Result<String> {
         ensure!(
             B64.decode(&self.secret).is_ok_and(|v| v.len() == 32),
             "组网令牌无效"
         );
         ensure!(self.seed.len() <= 300, "引导地址过长");
         let u = Url::parse(&self.seed).map_err(|_| anyhow::anyhow!("无效引导地址"))?;
+        let host = u.host_str().context("缺少引导主机")?;
         ensure!(
-            matches!(u.scheme(), "tcp" | "udp")
-                && u.port().is_some_and(|p| p > 0)
-                && u.host_str().is_some_and(|h| !h.is_empty()
-                    && h.len() < 254
-                    && h.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')))
-                && self.seed
-                    == format!(
-                        "{}://{}:{}",
-                        u.scheme(),
-                        u.host_str().unwrap(),
-                        u.port().unwrap()
-                    ),
-            "引导地址格式应为 udp://域名或IPv4:端口"
+            host.len() < 254
+                && !host.is_empty()
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')),
+            "无效引导主机"
         );
+        let advertised = match (u.scheme(), u.port()) {
+            ("wss", None) => format!("wss://{host}/mesh"),
+            ("tcp" | "udp", Some(port)) if port > 0 => format!("{}://{host}:{port}", u.scheme()),
+            _ => anyhow::bail!("无效引导协议或端口"),
+        };
+        ensure!(self.seed == advertised, "无效引导地址");
+        if !join {
+            ensure!(
+                matches!(
+                    (u.scheme(), listen.transport),
+                    ("wss", Transport::Proxy)
+                        | ("tcp", Transport::Both | Transport::Tcp)
+                        | ("udp", Transport::Both | Transport::Udp)
+                ),
+                "引导协议与本机监听不匹配"
+            );
+        }
+        let endpoints = listen.endpoints()?;
         let addr = match ip {
             Some(addr) => {
                 ensure!(
@@ -63,7 +123,7 @@ impl Invite {
         let name = &fingerprint(self.secret.as_bytes())[..16];
         let mut text = format!(
             r#"{addr}
-listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]
+listeners = {endpoints}
 [network_identity]
 network_name = "litelink-{name}"
 network_secret = "{}"
@@ -112,9 +172,16 @@ pub struct Plan {
     pub ip: Option<Ipv4Addr>,
     pub join: bool,
     pub resume: bool,
+    #[serde(default)]
+    pub listen: Listen,
 }
 impl Plan {
-    pub fn new(token: Option<&str>, seed: Option<String>, ip: Option<Ipv4Addr>) -> Result<Self> {
+    pub fn new(
+        token: Option<&str>,
+        seed: Option<String>,
+        ip: Option<Ipv4Addr>,
+        listen: Listen,
+    ) -> Result<Self> {
         let join = token.is_some();
         let mut invite = match token {
             Some(s) => Invite::parse(s.trim())?,
@@ -131,6 +198,7 @@ impl Plan {
             ip,
             join,
             resume: false,
+            listen,
         };
         plan.config()?;
         Ok(plan)
@@ -145,7 +213,10 @@ impl Plan {
         } else {
             self.ip
         };
-        load(&self.invite.render(ip, self.join)?)
+        load(&self.invite.render(ip, self.join, self.listen)?)
+    }
+    pub fn validate(&self) -> Result<()> {
+        self.config().map(|_| ())
     }
     pub fn seed(&self) -> &str {
         &self.invite.seed
@@ -177,13 +248,19 @@ impl Plan {
     }
 }
 
-pub fn setup(dir: &Path, ip: Option<Ipv4Addr>, seed: Option<String>, join: bool) -> Result<()> {
+pub fn setup(
+    dir: &Path,
+    ip: Option<Ipv4Addr>,
+    seed: Option<String>,
+    join: bool,
+    listen: Listen,
+) -> Result<()> {
     let token = if join {
         Some(prompt_secret("粘贴组网令牌 > ")?)
     } else {
         None
     };
-    let plan = Plan::new(token.as_deref(), seed, ip)?;
+    let plan = Plan::new(token.as_deref(), seed, ip, listen)?;
     plan.save(dir, false)
         .context("无法创建网络配置，请检查权限或已有网络")?;
     if !join {
@@ -250,7 +327,11 @@ pub async fn receive<T: serde::de::DeserializeOwned>(
 
 pub async fn worker(endpoint: &str) -> Result<()> {
     ensure!(crate::config::elevated()?, "未取得网卡管理权限");
-    let mut channel = crate::platform::connect(endpoint).await?;
+    let channel = crate::platform::connect(endpoint).await?;
+    run_channel(channel).await
+}
+
+pub async fn run_channel(mut channel: Channel) -> Result<()> {
     let (plan, name): (Plan, String) =
         tokio::time::timeout(Duration::from_secs(8), receive(&mut channel)).await??;
     // Rebuild the complete engine configuration from validated fields. Never
@@ -281,11 +362,14 @@ async fn engine(cfg: TomlConfigLoader, mut channel: Option<Channel>) -> Result<(
     }
     let mut ticks = tokio::time::interval(Duration::from_secs(2));
     let mut last = None;
+    // A Windows SCM adapter may have no console. Its control handler and
+    // local channel own shutdown, so never wait on a failing Ctrl+C handler.
+    let console_signals = !cfg!(windows) || channel.is_none();
     let closing = crate::shutdown();
     tokio::pin!(closing);
     loop {
         tokio::select! {
-            _=&mut closing=>break,
+            _=&mut closing, if console_signals=>break,
             _=async{if let Some(c)=channel.as_mut(){let _=c.read_u8().await;}else{std::future::pending::<()>().await}}=>break,
             _=node.wait()=>anyhow::bail!("EasyTier 已停止"),
             _=ticks.tick()=>{
@@ -317,7 +401,13 @@ mod tests {
     use super::*;
     #[test]
     fn creator_bootstraps_dhcp_without_a_peer() {
-        let plan = Plan::new(None, Some("udp://gateway.example:11010".into()), None).unwrap();
+        let plan = Plan::new(
+            None,
+            Some("udp://gateway.example:11010".into()),
+            None,
+            Listen::default(),
+        )
+        .unwrap();
         let first = plan.config().unwrap().get_ipv4().unwrap().address();
         assert!(first.is_private());
         assert_eq!(first.octets()[3], 1);
@@ -325,10 +415,67 @@ mod tests {
         plan.save(dir.path(), false).unwrap();
         let saved = Plan::read(dir.path()).unwrap().unwrap();
         assert_eq!(saved.config().unwrap().get_ipv4().unwrap().address(), first);
-        let join = Plan::new(Some(&saved.token().unwrap()), None, None).unwrap();
+        let join = Plan::new(Some(&saved.token().unwrap()), None, None, Listen::default()).unwrap();
         assert!(join.config().unwrap().get_dhcp());
         assert_eq!(join.token().unwrap(), plan.token().unwrap());
         assert!(plan.save(dir.path(), false).is_err());
+    }
+
+    #[test]
+    fn advertised_endpoint_does_not_change_member_listeners() {
+        let listen = Listen {
+            port: 11020,
+            transport: Transport::Udp,
+        };
+        let creator =
+            Plan::new(None, Some("udp://edge.example:32100".into()), None, listen).unwrap();
+        let urls = creator.config().unwrap().get_listener_uris();
+        assert_eq!(urls.len(), 1);
+        assert_eq!(urls[0].as_str(), "udp://0.0.0.0:11020");
+        let token = creator.token().unwrap();
+        let member = Plan::new(
+            Some(&token),
+            None,
+            None,
+            Listen {
+                port: 32101,
+                transport: Transport::Tcp,
+            },
+        )
+        .unwrap();
+        assert_eq!(member.seed(), "udp://edge.example:32100");
+        assert_eq!(
+            member.config().unwrap().get_listener_uris()[0].as_str(),
+            "tcp://0.0.0.0:32101"
+        );
+        for port in [0, 80, 1023] {
+            assert!(Plan::new(Some(&token), None, None, Listen { port, ..listen }).is_err());
+        }
+    }
+
+    #[test]
+    fn proxy_uses_loopback_and_only_accepts_canonical_https_endpoint() {
+        let listen = Listen {
+            port: 11020,
+            transport: Transport::Proxy,
+        };
+        let seed = "wss://vpn.example.com/mesh";
+        let plan = Plan::new(None, Some(seed.into()), None, listen).unwrap();
+        assert_eq!(
+            plan.config().unwrap().get_listener_uris()[0].as_str(),
+            "ws://127.0.0.1:11020/mesh"
+        );
+        let peer = Plan::new(Some(&plan.token().unwrap()), None, None, Listen::default()).unwrap();
+        assert_eq!(peer.seed(), seed);
+        for s in [
+            "wss://vpn.example.com/other",
+            "wss://user@vpn.example.com/mesh",
+            "wss://vpn.example.com/mesh?x",
+            "ws://vpn.example.com/mesh",
+            "udp://vpn.example.com:11020",
+        ] {
+            assert!(Plan::new(None, Some(s.into()), None, listen).is_err());
+        }
     }
 
     #[test]
@@ -340,9 +487,11 @@ mod tests {
         let token = format!("litelink1.{}", B64.encode(serde_json::to_vec(&v).unwrap()));
         assert_eq!(Invite::parse(&token).unwrap().secret, v.secret);
         assert!(Invite::parse(&token[4..]).is_err());
-        let text = v.render(Some("10.83.0.1".parse().unwrap()), false).unwrap();
+        let text = v
+            .render(Some("10.83.0.1".parse().unwrap()), false, Listen::default())
+            .unwrap();
         let a = load(&text).unwrap();
-        let b = load(&v.render(None, true).unwrap()).unwrap();
+        let b = load(&v.render(None, true, Listen::default()).unwrap()).unwrap();
         assert_eq!(
             a.get_network_identity().network_name,
             b.get_network_identity().network_name
@@ -365,7 +514,7 @@ mod tests {
             "tcp://x:1234/a",
         ] {
             v.seed = bad.into();
-            assert!(v.render(None, true).is_err());
+            assert!(v.render(None, true, Listen::default()).is_err());
         }
     }
 }

@@ -95,20 +95,23 @@ with tempfile.TemporaryDirectory() as tmp:
     try:
         a.start()
         b.start()
-        seed = "udp://192.0.2.1:11010"
+        seed = "udp://192.0.2.1:11020"
+        listen = dict(port=11020,transport="udp")
+        a.change("create", 400, seed=seed,listen=dict(port=80,transport="udp"))
         a.change("create", 403, password="wrong", seed=seed)
         a.change("create", 400, seed="file:///invalid")
         a.change("join", 400, token="invalid")
         assert not (a.folder / "network.json").exists()
         revision = a.state["generation"]
-        token = a.change("create", seed=seed)["invite"]
+        token = a.change("create", seed=seed, listen=listen)["invite"]
         assert token.startswith("litelink1.")
         a.change("create", 409, seed=seed)
         a.request("/network",dict(password=a.password, instance=a.state["instance"],
                                   generation=revision, change=dict(action="stop")),409)
         assert a.change("invite")["invite"] == token
         a.wait("running")
-        b.change("join", token=token)
+        assert a.state["listen"]==listen
+        b.change("join", token=token,listen=dict(port=11021,transport="both"))
         left, right = a.wait("running", True), b.wait("running", True)
         assert left["ip"] != right["ip"]
         for node, remote, expected in ((a, right, "office"), (b, left, "desk")):
@@ -118,6 +121,7 @@ with tempfile.TemporaryDirectory() as tmp:
         b.close()
         b.start(False)
         b.wait("running", True)
+        assert b.state["listen"]["port"]==11021 and b.state["seed"]==seed
         for node in (a, b):
             node.change("stop")
             node.wait("stopped")
@@ -126,10 +130,12 @@ with tempfile.TemporaryDirectory() as tmp:
             node.start(False)
             assert node.state["phase"] == "stopped" and not node.state["resume"]
             if node is a:
-                node.change("configure", ip="10.83.0.17", seed=seed)
+                node.change("configure", ip="10.83.0.17", seed="tcp://192.0.2.1:11022", listen=dict(port=11022,transport="tcp"),resume=False)
                 assert node.wait("running")["ip"] == "10.83.0.17"
-                node.change("stop")
-                node.wait("stopped")
+                assert not node.state["resume"] and node.state["listen"]["port"]==11022
+                node.close()
+                node.start(False)
+                assert node.state["phase"]=="stopped"
             node.change("forget")
             assert not (node.folder / "network.json").exists()
         print("PASS: web init, create, invite, join, DHCP, route discovery, ping, resume, stop, forget")

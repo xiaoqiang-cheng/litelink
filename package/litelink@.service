@@ -1,7 +1,7 @@
 [Unit]
 Description=LiteLink for user %i
-After=network-online.target
-Wants=network-online.target
+After=network-online.target litelink-mesh@%i.socket
+Wants=network-online.target litelink-mesh@%i.socket
 
 [Service]
 Type=simple

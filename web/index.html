@@ -99,6 +99,7 @@
      </div>
      <dl>
       <dt>引导地址</dt><dd id="saved-seed"></dd>
+      <dt>本机监听</dt><dd id="saved-listen"></dd>
       <dt>地址分配</dt><dd id="saved-ip"></dd>
       <dt>网络内入口</dt><dd id="mesh-web"></dd>
       <dt>下次启动</dt><dd id="resume"></dd>
@@ -122,8 +123,18 @@
      <div class="row"><h2 id="network-action"></h2><button type="button" id="net-back">取消</button></div>
      <label id="join-field" hidden>加入令牌<input type="password" id="join-value" autocomplete="off" placeholder="litelink1.…" maxlength="1500"></label>
      <label id="seed-field"><span id="seed-label">引导地址</span><input id="seed" maxlength="300" placeholder="udp://vpn.example.com:11010" spellcheck="false" autocomplete="off"></label>
-     <p id="seed-help">填写其他成员能访问的本机域名或 IP，默认使用 UDP 11010 端口。</p>
+     <p id="seed-help">填写其他成员能访问的本机域名或 IP，支持 UDP、TCP 或使用可信证书的 WSS。</p>
+     <div class="mesh-listen" id="mesh-listen">
+      <label>本机组网端口<input type="number" id="mesh-port" min="1024" max="65535" step="1" inputmode="numeric" required value="11010"></label>
+      <label>监听协议<select id="mesh-transport">
+       <option value="both">UDP + TCP</option>
+       <option value="udp">仅 UDP</option>
+       <option value="tcp">仅 TCP</option>
+       <option value="proxy">WSS 反代</option>
+      </select></label>
+     </div>
      <label id="ip-field">固定虚拟 IPv4（可选）<input id="fixed-ip" maxlength="15" placeholder="留空自动分配，例如 10.83.0.1" autocomplete="off"></label>
+     <label class="mesh-resume" id="mesh-resume"><input type="checkbox" id="mesh-auto" checked>下次启动 LiteLink 时自动恢复组网</label>
      <p id="net-explain"></p>
      <label>当前入口密码<input type="password" id="net-password" required maxlength="256" autocomplete="current-password"></label>
      <button class="primary" id="net-submit">确认</button>

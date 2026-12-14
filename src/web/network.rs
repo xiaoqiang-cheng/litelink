@@ -1,13 +1,14 @@
 use super::{
     App, CancellationToken, Duration, HeaderMap, Json, State, Status, TcpListener, timeout,
 };
-use crate::mesh::{Plan, Report, receive, send};
+use crate::mesh::{Listen, Plan, Report, receive, send};
 use serde::Deserialize;
 use std::net::{Ipv4Addr, SocketAddr};
 use tokio::io::AsyncWriteExt;
 
 pub(super) struct Network {
     plan: Option<Plan>,
+    defaults: Listen,
     phase: &'static str,
     cancel: Option<CancellationToken>,
     report: Report,
@@ -21,9 +22,10 @@ impl Network {
     pub fn busy(&self) -> bool {
         self.cancel.is_some()
     }
-    pub fn new(plan: Option<Plan>) -> Self {
+    pub fn new(plan: Option<Plan>, defaults: Listen) -> Self {
         Self {
             plan,
+            defaults,
             phase: "stopped",
             cancel: None,
             report: Report::default(),
@@ -36,6 +38,8 @@ impl Network {
     fn snapshot(&self, app: &App, invite: Option<String>) -> Json<serde_json::Value> {
         Json(serde_json::json!({
             "instance":app.instance,"generation":self.generation,"revision":self.revision,
+            "listen":self.plan.as_ref().map_or(self.defaults, |p|p.listen),
+            "defaults":self.defaults,"managed":crate::platform::managed(),
             "configured":self.plan.is_some(),"seed":self.plan.as_ref().map(Plan::seed),
             "ip":self.plan.as_ref().and_then(|p|p.ip),"resume":self.plan.as_ref().is_some_and(|p|p.resume),
             "phase":self.phase,"report":self.report,"address":self.address,"error":self.error,
@@ -86,7 +90,8 @@ async fn supervise(app: &App, plan: Plan, cancel: &CancellationToken) -> Result<
         _=cancel.cancelled()=>return Ok(()),
         res=timeout(Duration::from_secs(120),crate::platform::launch())=>match res {
             Ok(Ok(c))=>c,
-            _=>return Err("未取得网卡权限，请在本机批准系统授权。Linux 需要可用的 pkexec 或已授权的 sudo。"),
+            _ if crate::platform::managed()=>return Err("无法连接组网服务，请确认其他实例已停止组网并检查服务状态。"),
+            _=>return Err("未取得网卡权限。请在本机批准授权，或请管理员启用专用组网服务。"),
         }
     };
     let name = app.live.read().await.profile.name.clone();
@@ -108,7 +113,7 @@ async fn supervise(app: &App, plan: Plan, cancel: &CancellationToken) -> Result<
             }
             res=timeout(Duration::from_secs(35),receive(&mut channel))=>match res{
                 Ok(Ok(r))=>r,
-                _=>return Err("组网进程已停止或无响应，请检查 TUN、系统授权和 11010 端口。"),
+                _=>return Err("组网进程已停止或无响应，请检查 TUN、系统授权和所选组网端口。"),
             },
         };
         let mut warning = None;
@@ -173,17 +178,25 @@ enum Change {
     Create {
         seed: String,
         ip: Option<Ipv4Addr>,
+        listen: Option<Listen>,
+        resume: Option<bool>,
     },
     Join {
         token: String,
         seed: Option<String>,
         ip: Option<Ipv4Addr>,
+        listen: Option<Listen>,
+        resume: Option<bool>,
     },
     Configure {
         seed: String,
         ip: Option<Ipv4Addr>,
+        listen: Option<Listen>,
+        resume: Option<bool>,
     },
-    Start,
+    Start {
+        resume: Option<bool>,
+    },
     Stop,
     Forget,
     Invite,
@@ -243,24 +256,50 @@ pub(super) async fn update(
         }
         change => {
             let create = matches!(change, Change::Create { .. });
-            let mut plan = match change {
-                Change::Start => net.plan.clone().ok_or(conflict)?,
-                Change::Configure { seed, ip } => {
+            let (mut plan, resume) = match change {
+                Change::Start { resume } => (net.plan.clone().ok_or(conflict)?, resume),
+                Change::Configure {
+                    seed,
+                    ip,
+                    listen,
+                    resume,
+                } => {
                     let old = net.plan.as_ref().ok_or(conflict)?;
-                    let mut plan = Plan::new(Some(&old.token().map_err(|_| disk)?), Some(seed), ip)
-                        .map_err(|_| Status::BAD_REQUEST)?;
+                    let mut plan = Plan::new(
+                        Some(&old.token().map_err(|_| disk)?),
+                        Some(seed),
+                        ip,
+                        listen.unwrap_or(old.listen),
+                    )
+                    .map_err(|_| Status::BAD_REQUEST)?;
                     plan.join = old.join;
-                    plan
+                    plan.validate().map_err(|_| Status::BAD_REQUEST)?;
+                    (plan, resume)
                 }
-                Change::Create { seed, ip } if net.plan.is_none() => {
-                    Plan::new(None, Some(seed), ip).map_err(|_| Status::BAD_REQUEST)?
-                }
-                Change::Join { token, seed, ip } if net.plan.is_none() => {
-                    Plan::new(Some(&token), seed, ip).map_err(|_| Status::BAD_REQUEST)?
-                }
+                Change::Create {
+                    seed,
+                    ip,
+                    listen,
+                    resume,
+                } if net.plan.is_none() => (
+                    Plan::new(None, Some(seed), ip, listen.unwrap_or(net.defaults))
+                        .map_err(|_| Status::BAD_REQUEST)?,
+                    resume,
+                ),
+                Change::Join {
+                    token,
+                    seed,
+                    ip,
+                    listen,
+                    resume,
+                } if net.plan.is_none() => (
+                    Plan::new(Some(&token), seed, ip, listen.unwrap_or(net.defaults))
+                        .map_err(|_| Status::BAD_REQUEST)?,
+                    resume,
+                ),
                 _ => return Err(conflict),
             };
-            plan.resume = true;
+            plan.resume = resume.unwrap_or(true);
             plan.save(dir, net.plan.is_some()).map_err(|_| disk)?;
             if create {
                 invite = Some(plan.token().map_err(|_| disk)?);

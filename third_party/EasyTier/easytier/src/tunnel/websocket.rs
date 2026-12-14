@@ -5,11 +5,14 @@ use super::{
     packet_def::{ZCPacket, ZCPacketType},
 };
 use crate::tunnel::common::bind;
-use crate::{proto::common::TunnelInfo, tunnel::insecure_tls::get_insecure_tls_client_config};
+use crate::proto::common::TunnelInfo;
 use anyhow::Context;
 use bytes::BytesMut;
 use forwarded_header_value::ForwardedHeaderValue;
 use futures::{SinkExt, StreamExt, stream::FuturesUnordered};
+#[cfg(windows)]
+use ipnetwork::IpNetwork;
+#[cfg(not(windows))]
 use pnet::ipnetwork::IpNetwork;
 use std::{
     net::SocketAddr,
@@ -111,7 +114,7 @@ impl WsTunnelListener {
         };
 
         let (request, stream) = ServerBuilder::new()
-            .limits(Limits::unlimited())
+            .limits(Limits::default().max_payload_len(Some(131072)))
             .accept(stream)
             .await?;
 
@@ -240,16 +243,19 @@ impl WsTunnelConnector {
             ),
         };
 
-        let c = ClientBuilder::from_uri(http::Uri::try_from(addr.to_string()).unwrap());
+        let uri = http::Uri::try_from(addr.to_string())
+            .map_err(|_| TunnelError::InvalidAddr("Invalid WebSocket URI".into()))?;
+        let c = ClientBuilder::from_uri(uri)
+            .limits(Limits::default().max_payload_len(Some(131072)));
         let stream: MaybeTlsStream<TcpStream> = if is_wss {
             init_crypto_provider();
-            let tls_conn =
-                tokio_rustls::TlsConnector::from(Arc::new(get_insecure_tls_client_config()));
-            // Modify SNI logic: use "localhost" as SNI for url without domain to avoid IP blocking.
-            let sni = match addr.domain() {
-                None => "localhost".to_string(),
-                Some(domain) => domain.to_string(),
-            };
+            // LiteLink WSS endpoints use the public certificate of the reverse proxy.
+            let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let config = rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let tls_conn = tokio_rustls::TlsConnector::from(Arc::new(config));
+            let sni = addr.host_str().unwrap_or_default().to_owned();
             let server_name = rustls::pki_types::ServerName::try_from(sni)
                 .map_err(|_| TunnelError::InvalidProtocol("Invalid SNI".to_string()))?;
             let stream = tls_conn.connect(server_name, stream).await?;

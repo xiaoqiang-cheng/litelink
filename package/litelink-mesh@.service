@@ -1,0 +1,25 @@
+[Unit]
+Description=LiteLink network adapter for UID %i
+BindsTo=litelink-mesh@%i.socket
+After=litelink-mesh@%i.socket
+
+[Service]
+Type=exec
+DynamicUser=yes
+User=litelink-adapter
+ExecStart=/usr/bin/litelink mesh-service %i
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+UMask=0077
+TimeoutStopSec=10

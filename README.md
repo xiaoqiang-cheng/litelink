@@ -1,4 +1,4 @@
-# LiteLink 0.3.1 · Rust 预览版
+# LiteLink 0.4.0 · Rust 预览版
 
 [![CI](https://github.com/xiaoqiang-cheng/litelink/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaoqiang-cheng/litelink/actions/workflows/ci.yml)
 
@@ -16,12 +16,12 @@
 
 ## 安装与开机自启
 
-- Windows x64 双击 `LiteLink-0.3.1-windows-amd64-setup.exe`，装入当前用户的 `%LOCALAPPDATA%\Programs\LiteLink`，创建开始菜单与桌面快捷方式。升级前先在「设置 → 服务」关闭 LiteLink。卸载用 Windows 的「已安装的应用」。
+- Windows x64 双击 `LiteLink-0.4.0-windows-amd64-setup.exe`。安装器需管理员授权，将程序放入 `%ProgramFiles%\LiteLink`，注册按需启动的 LiteLinkMesh 服务并创建快捷方式。安装后从开始菜单以普通用户打开。授权安装的账户可启动网卡服务，其他账户可能仍需 UAC。升级前关闭 LiteLink。若装过 0.3.1，先卸载旧的个人版并保留用户配置。
 - Debian / Ubuntu 根据 `dpkg --print-architecture` 选择对应的 DEB，在下载目录运行下面的命令。安装后从应用菜单打开，或以普通用户运行 `litelink`。使用 `sudo apt remove litelink` 卸载。
 - 安装不会自动启用启动项。卸载保留用户配置、证书和密码。使用便携版时，移动程序前请先在网页关闭自启。
 
 ```sh
-sudo apt install ./litelink_0.3.1_$(dpkg --print-architecture).deb
+sudo apt install ./litelink_0.4.0_$(dpkg --print-architecture).deb
 litelink
 ```
 
@@ -36,7 +36,18 @@ litelink
 
 自启仅支持默认配置目录、默认主入口和内置证书管理（含网页导入）。DEB 服务读取 `~/.config/LiteLink`。若本机没有可用的图形授权代理，请由管理员在该普通用户的终端运行 `sudo systemctl enable litelink@$(id -u).service`，关闭时把 `enable` 改为 `disable`。用 `systemctl is-enabled litelink@$(id -u).service` 核对。每台机器只应为一个用户开启，避免争用 8443 端口。
 
-自启启动的是 LiteLink 网页服务。此前启用的组网会尝试恢复，网卡权限可能仍需本机确认。没有可用授权的无桌面环境无法保证自动恢复虚拟网卡。
+程序自启与组网恢复分别管理。勾选「下次启动 LiteLink 时自动恢复组网」后，程序启动会读取本机配置并尝试恢复。Windows 安装版由服务管理器按需启动网卡，DEB 的 systemd 服务会拉起本用户的本地组网接口。Web 进程不需要管理员权限。macOS 和便携版仍可能要求本机授权。
+
+### Linux 独立网卡服务
+
+DEB 安装服务模板，默认不为所有用户授权。管理员可以为可信的普通用户单独启用，以下命令在该普通用户的终端里执行。启用后，该账户可以管理本机虚拟网络，请避免共用账户。
+
+```sh
+sudo systemctl enable --now litelink-mesh@$(id -u).socket
+systemctl is-active litelink-mesh@$(id -u).socket
+```
+
+组网进程由 systemd 按需启动，校验本地套接字对端 UID，仅授予 CAP_NET_ADMIN。未组网时只有套接字在等待连接。要撤销授权，请先关闭对应用户的 LiteLink 服务，再运行 `sudo systemctl disable --now litelink-mesh@$(id -u).socket`。只要重新启动该用户的系统级 LiteLink 网页服务，它仍会请求启动相应套接字。
 
 ## 用网页完成首次组网
 
@@ -47,9 +58,31 @@ litelink
 5. 其他设备打开 LiteLink，点「组网 → 加入网络」，粘贴令牌，用各自入口密码确认。固定 IP 可留空。创建者自动选取私网 /24 的第一个地址，加入者连接到成员后由 EasyTier DHCP 分配地址。若与局域网冲突，请停止组网并修改地址，所有成员使用同一个私网段和各自唯一的 IP。
 6. 在「组网」检查本机虚拟 IP 与实时路由。「发现的设备」可直接填入目标登记表。首次登记需用可信渠道核对目标「本机」页的 SHA-256 指纹，确认端口后保存。已登记的目标可直接选择并用目标自己的密码打开终端。
 
-组网处于启动状态时退出 LiteLink，下次运行会自动尝试恢复，系统可能再次请求授权。点「停止组网」会保留配置并关闭自动恢复。停止后可修改引导地址和固定 IP，或「退出网络」删除本机网络配置。退出不会撤销已发出的令牌。程序自启和恢复组网分别管理。
+勾选自动恢复后，下次运行会尝试恢复组网。点「停止组网」会保留配置并关闭自动恢复。停止后可修改引导地址、监听端口、协议和固定 IP，或「退出网络」删除本机网络配置。退出不会撤销已发出的令牌。程序自启和恢复组网分别管理。
 
-Windows 使用 UAC，macOS 使用系统管理员授权。Linux 需要 TUN 和可用的 pkexec 授权环境，未安装 pkexec 时尝试已有的非交互式 sudo 授权。无桌面服务器可以用 `./litelink serve` 启动、经受信任的本地转发访问回环入口，或使用下文独立的 `mesh` 命令。请勿给 Web 账户开放通用免密管理员权限。
+Windows 便携版使用 UAC，macOS 使用系统管理员授权。Linux 需要 TUN，未启用独立网卡服务时尝试 pkexec，未安装 pkexec 时尝试已有的非交互式 sudo 授权。无桌面服务器可以用 `./litelink serve` 启动、经受信任的本地转发访问回环入口，或使用下文独立的 `mesh` 命令。请勿给 Web 账户开放通用免密管理员权限。
+
+## 本机组网端口与公网引导地址
+
+- 本机端口可选 1024–65535，默认同时监听 UDP、TCP 的 11010。网页创建网络时只填域名会补全本机端口和协议。若有端口映射，直接填写完整的对外地址，如 `udp://vpn.example.com:32100`。加入者使用令牌中的引导地址，本机可另选空闲端口。不要复用 Web 端口。
+- 命令行使用 `--mesh-port 11020 --transport both` 指定本机端口和协议，可选 `both`、`tcp`、`udp`、`proxy`。传给 serve 时作为网页新建网络的初值。修改引导地址后需重新分享令牌或在其他节点更新地址。
+- 跨公网只提供 HTTPS 入口时，可以选择「WSS 反代」。本机仅监听回环 WebSocket，由本机反向代理提供可信 TLS 证书。引导地址固定为 `wss://vpn.example.com/mesh`，客户端核对域名和公信证书。所有使用这种令牌的设备都需要 0.4.0 或以上版本。仅引导节点需要配置反向代理。成员间是否能直连取决于网络环境。
+
+在已有的 Caddy HTTPS 站点内，将以下规则放在网页反代之前，并保留原有的网页反代。示例中组网监听端口为 11020，修改此端口时也要同步修改 Caddy。
+
+```caddyfile
+@mesh {
+    path /mesh
+    method GET
+    header Upgrade websocket
+    not header Origin *
+}
+reverse_proxy @mesh 127.0.0.1:11020 {
+    header_up -Cookie
+    header_up -Authorization
+    header_up -Forwarded
+}
+```
 
 ## 浏览器设置
 
@@ -116,7 +149,7 @@ Windows 使用 UAC，macOS 使用系统管理员授权。Linux 需要 TUN 和可
 
 - 每个成员使用同一个网络令牌。令牌包含网络密钥和引导地址，须保密。引导成员可以同时是普通工作设备。引导不可达时，新成员可用 `--seed` 指向另一已知成员。完全没有可达引导点时不能保证冷启动互联。
 - 省略 `--ip` 时，创建者自动选址，加入者使用 EasyTier DHCP。长期登记为终端目标的设备更适合固定地址。选择未被占用的同一私网网段，避免和现有网络重叠。
-- 默认监听 TCP 和 UDP 11010。LiteLink 关闭 UPnP，不自动添加 Windows 防火墙放行规则。只允许需要的流量。Linux 需要可用的 TUN，Windows 需要允许 Wintun，macOS 使用 utun。
+- 默认监听 TCP 和 UDP 11010，可在创建、加入或修改网络时调整。LiteLink 关闭 UPnP，不自动添加 Windows 防火墙放行规则。只允许需要的流量。Linux 需要可用的 TUN，Windows 需要允许 Wintun，macOS 使用 utun。
 - `mesh` 显示内嵌引擎的虚拟地址及对端路由数。再用 `ping 10.83.0.2` 和已启用的 SSH 验证。组网不会自动启用 SSH 或授予终端访问权。终端仍需本机启动 Web 服务和手动登记。
 - 互联网打洞依赖实际网络，EasyTier 默认可使用外部 STUN 服务。没有强制的 LiteLink 中心管理平台，也无须第三方账号。
 

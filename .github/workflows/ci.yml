@@ -82,6 +82,12 @@ jobs:
       - name: Test Windows setup in isolation
         if: runner.os == 'Windows'
         run: python tests/installer.py
+      - name: Test demand-start adapter in the disposable Windows runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./tests/windows_service.ps1
       - name: Test HTTPS and terminal relay
         if: runner.os != 'Windows'
         run: python tests/linux_web.py target/release/litelink

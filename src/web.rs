@@ -91,7 +91,7 @@ impl Service {
             external: launch.external,
             standard: launch.standard,
             setup: Mutex::new(code.map(|v| (v, Instant::now()))),
-            network: tokio::sync::Mutex::new(network::Network::new(plan)),
+            network: tokio::sync::Mutex::new(network::Network::new(plan, launch.mesh_listen)),
             access: tokio::sync::Mutex::new(hosting::Access::default()),
             clients: Arc::new(Semaphore::new(64)),
             listen,
@@ -467,6 +467,7 @@ pub struct Launch {
     pub elevated: bool,
     pub external: bool,
     pub fresh: bool,
+    pub mesh_listen: crate::mesh::Listen,
     pub standard: bool,
     #[cfg(windows)]
     pub background: bool,

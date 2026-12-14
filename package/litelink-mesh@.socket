@@ -1,0 +1,14 @@
+[Unit]
+Description=LiteLink private network control for UID %i
+
+[Socket]
+ListenStream=/run/litelink-mesh-%i.sock
+SocketUser=%i
+SocketMode=0600
+RemoveOnStop=yes
+Backlog=1
+Accept=no
+Service=litelink-mesh@%i.service
+
+[Install]
+WantedBy=sockets.target

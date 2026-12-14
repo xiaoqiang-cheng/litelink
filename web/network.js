@@ -2,10 +2,10 @@
 (() => {
   const {report, lock, register}=window.settingsUI;
   const actions={
-    create:['创建网络','创建并启动','将申请系统网卡权限，并在虚拟 IP 上开放受密码保护的终端。'],
-    join:['加入网络','加入并启动','仅加入可信网络。将申请系统网卡权限，并在虚拟 IP 上开放终端。'],
+    create:['创建网络','创建并启动','虚拟 IP 上将开放受密码保护的终端。'],
+    join:['加入网络','加入并启动','仅加入可信网络。虚拟 IP 上将开放受密码保护的终端。'],
     configure:['修改网络','保存并启动','保留网络密钥，使用新地址启动。'],
-    start:['启动组网','启动','请在设备上批准网卡权限。下次启动 LiteLink 将自动恢复组网。'],
+    start:['启动组网','启动','启动后可在本页查看网卡和路由状态。'],
     stop:['停止组网','停止','断开当前网络并关闭自动恢复。通过虚拟网络访问时，此页面也会断开。'],
     invite:['查看加入令牌','显示令牌','令牌允许其他设备加入网络，请勿公开分享。'],
     forget:['退出网络','退出并删除配置','只删除本机的组网配置。重新加入需要令牌，其他成员不受影响。']
@@ -68,6 +68,22 @@
         timer=setTimeout(load,2500);
     }
   }
+  const protocols={both:'UDP + TCP',tcp:'TCP',udp:'UDP',proxy:'WSS 反代'};
+  function endpointHint(){
+    const joining=mode==='join';
+    const port=$('mesh-port').value||data.defaults.port;
+    if(!joining && $('mesh-transport').value==='proxy'){
+      $('seed').placeholder='wss://vpn.example.com/mesh';
+      text('seed-help','填写域名即可。需使用有效 HTTPS 证书，将 /mesh 转发到本机 127.0.0.1:'+port+'。');
+      return;
+    }
+    const protocol=$('mesh-transport').value==='tcp'?'tcp':'udp';
+    $('seed').placeholder=joining?'使用令牌中的地址':protocol+'://vpn.example.com:'+port;
+    text('seed-help',joining?'留空使用令牌中的地址。下方端口只用于本机监听。':
+      '仅填域名或 IP 时使用 '+protocol.toUpperCase()+' 和本机端口 '+port+'。有端口映射时请填完整的对外地址。');
+  }
+  $('mesh-port').oninput=endpointHint;
+  $('mesh-transport').onchange=endpointHint;
   function render(info){
     if(data && info.revision<data.revision)return;
     if(data && info.generation!==data.generation && !saving){
@@ -90,11 +106,12 @@
     show('net-form',!!mode);
     show('discovery',!mode && ready);
     text('net-warning',error||'');
-    text('engine','LiteLink '+info.version+'  ·  EasyTier '+info.engine+'  ·  TCP / UDP 11010');
+    text('engine','LiteLink '+info.version+'  ·  EasyTier '+info.engine+'  ·  '+(info.managed?'系统组网服务':'本机授权模式'));
     if(!configured)return;
     text('virtual-ip',routes.ip || '—');
     text('peer-count',ready?String(routes.devices.length):'—');
     text('saved-seed',seed);
+    text('saved-listen',protocols[info.listen.transport]+' · '+info.listen.port);
     text('saved-ip',ip || '自动分配');
     text('mesh-web',address?'https://'+address:'未开放');
     text('resume',resume?'自动恢复组网':'保持停止');
@@ -138,13 +155,21 @@
     const [title,submit,tip]=actions[id];
     text('network-action',title);
     text('net-submit',submit);
-    text('net-explain',tip);
+    text('net-explain',tip+(plan||id==='start'?(data.managed?' 将使用已配置的系统组网服务。':' 可能需要在本机批准网卡权限。'):''));
     show('join-field',joining);
     $('join-value').required=joining;
     for(const el of ['seed-field','seed-help','ip-field'])show(el,plan);
+    show('mesh-listen',plan);
+    show('mesh-resume',plan||id==='start');
+    const listen=id==='configure'?data.listen:data.defaults;
+    $('mesh-port').value=listen.port;
+    $('mesh-transport').value=joining&&listen.transport==='proxy'?'both':listen.transport;
+    if(id==='create' && listen.transport==='proxy' && location.port==='' && location.hostname.includes('.'))
+      $('seed').value=location.hostname;
+    $('mesh-port').required=plan;
     $('seed').required=plan&&!joining;
     text('seed-label',joining?'替换引导地址（可选）':'引导地址');
-    text('seed-help',joining?'留空使用令牌中的地址。':'填写其他成员可达的引导设备域名或 IP。完整地址支持 udp:// 和 tcp://。');
+    if(plan)endpointHint();
     if(id==='configure'){
       $('seed').value=data.seed;
       $('fixed-ip').value=data.ip||'';
@@ -164,10 +189,18 @@
   $('net-form').onsubmit=e=>{
     e.preventDefault();
     const change={action:mode};
+    if(['create','join','configure','start'].includes(mode))change.resume=$('mesh-auto').checked;
     if(['create','join','configure'].includes(mode)){
       let seed=$('seed').value.trim();
-      if(seed && !seed.includes('://'))seed='udp://'+seed;
-      if(seed && !/:\d+$/.test(seed))seed+=':11010';
+      change.listen={port:Number($('mesh-port').value),transport:$('mesh-transport').value};
+      const joining=mode==='join';
+      if(seed && !seed.includes('://')){
+        const scheme=joining?'udp':({tcp:'tcp',proxy:'wss'})[change.listen.transport]||'udp';
+        seed=scheme+'://'+seed;
+      }
+      if(seed.startsWith('wss://')){
+        if(!seed.slice(6).includes('/'))seed+='/mesh';
+      }else if(seed && !/:\d+$/.test(seed))seed+=':'+(joining?11010:change.listen.port);
       change.seed=seed||null;
       change.ip=$('fixed-ip').value.trim()||null;
       if(mode==='join')change.token=$('join-value').value.trim();
@@ -250,6 +283,7 @@
     saving=true;
     lock(true);
     $('host-mode').disabled=true;
+    $('mesh-transport').disabled=true;
     const startup=payload.change.action==='startup';
     const notice=(message,error=false)=>{
       if(!startup)return report(message,error);
@@ -264,7 +298,7 @@
       if(current!==epoch)return;
       if(result.status===401)return signedOut('登录已失效，请重新登录。');
       if(!result.ok){
-        const invalid=tab==='network'?'请检查令牌、引导地址和固定私网 IP。':'请检查监听地址、证书、私钥或运行权限。';
+        const invalid=tab==='network'?'请核对引导地址与监听协议、端口、令牌和虚拟 IP。':'请检查监听地址、证书、私钥或运行权限。';
         return notice(({503:'系统未确认更改。请检查本机授权或启动项冲突，重新打开设置核对。',400:invalid,422:invalid,403:'请核对当前入口密码。',409:'配置已改变或地址被占用，请刷新后重试。',413:'提交内容过大。',429:'验证次数过多，请稍后再试。'})[result.status]||'保存失败，请检查配置目录权限。',true);
       }
       const info=await result.json();
@@ -299,6 +333,7 @@
       saving=false;
       lock(false);
       $('host-mode').disabled=false;
+      $('mesh-transport').disabled=false;
       if(tab==='hosting' && host){
         $('startup-switch').disabled=typeof host.startup.enabled!=='boolean';
         $('host-submit').disabled=host.external && ['generate','import'].includes($('host-mode').value);

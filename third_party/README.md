@@ -6,7 +6,7 @@
 
 - 上游工作区只保留 easytier 和 easytier-rpc-build 两个成员。仓库内包含构建所需的源码、许可和 x64 Wintun，未引入其他上游应用及无关驱动。
 
-- easytier/Cargo.toml 将原上游 Git 依赖换成固定版本的本地路径。仅启用 tun 和 wireguard 特性，提供 TUN、TCP/UDP 传输及 ring 加密。未启用 GUI、Web 管理后台、KCP、QUIC、FakeTCP 或 SOCKS5。
+- easytier/Cargo.toml 将原上游 Git 依赖换成固定版本的本地路径。启用 tun、wireguard 和 websocket 特性，提供 TUN、TCP/UDP 及 WSS 传输和 ring 加密。LiteLink 修改了 src/tunnel/websocket.rs 的 WSS 客户端，使用 WebPKI 可信根验证主机名和证书，收发端配置 128 KiB 的接收上限。未启用 GUI、Web 管理后台、KCP、QUIC、FakeTCP 或 SOCKS5。
 - easytier/build.rs 和 Cargo.toml 去掉旧 Windows 兼容性 thunk，移除不需要的 WinDivert 广播中继模块。Windows 仅通过 network-interface 枚举接口，取消 pnet 的抓包接口回退，避免依赖 Packet.dll。改动涉及 src/common/network.rs、src/instance/mod.rs 和 src/instance/virtual_nic.rs。
 - Windows 虚拟网卡创建阶段采用 LiteLink 提供的 Wintun 绝对路径，保留上游 DLL 签名检查。去掉自动添加及删除防火墙规则、清理旧注册表记录及更改网络类别的步骤。保留新网卡的必要配置。Wintun x64 DLL 与 wintun 0.5.0 分发的 amd64 版本逐字节相同，SHA-256 为 e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce，Windows 签名核验为 WireGuard LLC。
 - 使用 EasyTier 作为库，LiteLink 的网络适配代码位于 src/mesh.rs。修改本地源码后可以从项目根目录重新构建和链接。仅以 LiteLink 所需的特性集测试，未验收上游 GUI 和其他无关目标。

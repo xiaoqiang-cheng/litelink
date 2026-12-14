@@ -1,10 +1,14 @@
 mod config;
+#[cfg(target_os = "linux")]
+mod linux_service;
 mod mesh;
 mod platform;
 mod pty;
 mod startup;
 mod tls;
 mod web;
+#[cfg(windows)]
+mod windows_service;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -30,6 +34,11 @@ struct Options {
     key: Option<PathBuf>,
     #[arg(long)]
     seed: Option<String>,
+    /// 本机组网端口，与令牌中的公网地址独立
+    #[arg(long, default_value_t=mesh::DEFAULT_PORT, value_parser=clap::value_parser!(u16).range(1024..))]
+    mesh_port: u16,
+    #[arg(long, value_enum, default_value = "both")]
+    transport: mesh::Transport,
     #[arg(long)]
     ip: Option<Ipv4Addr>,
     #[command(subcommand)]
@@ -43,6 +52,18 @@ enum Action {
         #[arg(allow_hyphen_values = true)]
         endpoint: String,
     },
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    MeshService { uid: u32 },
+    #[cfg(windows)]
+    #[command(hide = true)]
+    MeshService,
+    #[cfg(windows)]
+    #[command(hide = true)]
+    InstallAdapter,
+    #[cfg(windows)]
+    #[command(hide = true)]
+    RemoveAdapter,
     /// 初始化本机密码和 HTTPS 证书
     Init,
     /// 启动 Web 服务，不自动打开浏览器
@@ -88,6 +109,21 @@ async fn main() -> Result<()> {
     if let Some(Action::MeshWorker { endpoint }) = &args.action {
         return mesh::worker(endpoint).await;
     }
+    #[cfg(target_os = "linux")]
+    if let Some(Action::MeshService { uid }) = args.action {
+        return linux_service::serve(uid).await;
+    }
+    #[cfg(windows)]
+    match args.action {
+        Some(Action::MeshService) => return windows_service::dispatch(),
+        Some(Action::InstallAdapter) => return windows_service::install(),
+        Some(Action::RemoveAdapter) => return windows_service::uninstall(),
+        _ => {}
+    }
+    let mesh_listen = mesh::Listen {
+        port: args.mesh_port,
+        transport: args.transport,
+    };
     if matches!(args.action, Some(Action::Licenses)) {
         print!("{}", include_str!("../THIRD_PARTY.txt"));
         return Ok(());
@@ -129,6 +165,7 @@ async fn main() -> Result<()> {
                 args.ip,
                 args.seed,
                 matches!(args.action, Some(Action::Join)),
+                mesh_listen,
             );
         }
         _ => {}
@@ -207,6 +244,7 @@ async fn main() -> Result<()> {
                     tls: acceptor,
                     address: args.listen,
                     elevated,
+                    mesh_listen,
                     external,
                     fresh,
                     standard,

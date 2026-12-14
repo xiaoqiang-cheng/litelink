@@ -57,7 +57,8 @@ def deb(arch):
             target.chmod(mode)
 
         install(exe, "usr/bin/litelink", 0o755)
-        install(ASSETS / "litelink@.service", "usr/lib/systemd/system/litelink@.service")
+        for unit in ("litelink@.service", "litelink-mesh@.socket", "litelink-mesh@.service"):
+            install(ASSETS / unit, "usr/lib/systemd/system/" + unit)
         install(ASSETS / "litelink.desktop", "usr/share/applications/litelink.desktop")
         install(ASSETS / "litelink.svg", "usr/share/icons/hicolor/scalable/apps/litelink.svg")
         for name in ("README.md", "THIRD_PARTY.txt", "third_party/EasyTier/LICENSE", "third_party/GPL-3.txt"):

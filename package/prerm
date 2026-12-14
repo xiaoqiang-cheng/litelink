@@ -9,7 +9,15 @@ if [ "$1" = remove ] && command -v systemctl >/dev/null; then
         [ "$(readlink -f "$link")" = /usr/lib/systemd/system/litelink@.service ] || continue
         systemctl disable "$unit"
     done
+    for link in /etc/systemd/system/sockets.target.wants/litelink-mesh@*.socket; do
+        [ -L "$link" ] || continue
+        unit=${link##*/}
+        uid=${unit#litelink-mesh@}
+        case ${uid%.socket} in ''|*[!0-9]*) continue ;; esac
+        [ "$(readlink -f "$link")" = /usr/lib/systemd/system/litelink-mesh@.socket ] || continue
+        systemctl disable "$unit"
+    done
     if [ -d /run/systemd/system ]; then
-        systemctl stop 'litelink@*.service' || true
+        systemctl stop 'litelink@*.service' 'litelink-mesh@*.socket' 'litelink-mesh@*.service' || true
     fi
 fi

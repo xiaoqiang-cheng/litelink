@@ -1,4 +1,4 @@
-LiteLink 0.3.1 · Dependency notices
+LiteLink 0.4.0 · Dependency notices
 EasyTier 2.6.4, LGPL-3.0. Local modifications are documented in third_party/README.md.
 Upstream source: https://github.com/EasyTier/EasyTier/tree/v2.6.4
 The LiteLink source archive contains the modified EasyTier source and rebuild instructions.
@@ -916,3 +916,9 @@ zopfli-0.8.2  Apache-2.0  https://crates.io/crates/zopfli/0.8.2
 zstd-0.13.2  MIT  https://crates.io/crates/zstd/0.13.2
 zstd-safe-7.2.1  MIT/Apache-2.0  https://crates.io/crates/zstd-safe/7.2.1
 zstd-sys-2.0.13+zstd.1.5.6  MIT/Apache-2.0  https://crates.io/crates/zstd-sys/2.0.13+zstd.1.5.6
+tokio-websockets-0.13.4  MIT  https://crates.io/crates/tokio-websockets/0.13.4
+rcgen-0.12.1  MIT OR Apache-2.0  https://crates.io/crates/rcgen/0.12.1
+webpki-roots-1.0.12  CDLA-Permissive-2.0  https://crates.io/crates/webpki-roots/1.0.12
+forwarded-header-value-0.1.1  ISC  https://crates.io/crates/forwarded-header-value/0.1.1
+simdutf8-0.1.5  MIT OR Apache-2.0  https://crates.io/crates/simdutf8/0.1.5
+nonempty-0.7.0  MIT  https://crates.io/crates/nonempty/0.7.0

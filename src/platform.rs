@@ -62,6 +62,11 @@ pub async fn launch() -> Result<tokio::net::windows::named_pipe::NamedPipeServer
         .reject_remote_clients(true)
         .create(pipe(&key)?)?;
     let exe = std::env::current_exe()?;
+    let id = key.clone();
+    if tokio::task::spawn_blocking(move || crate::windows_service::start(&id)).await?? {
+        tokio::time::timeout(std::time::Duration::from_secs(15), server.connect()).await??;
+        return Ok(server);
+    }
     if crate::config::elevated()? {
         let mut child = tokio::process::Command::new(exe)
             .args(["mesh-worker", &key])
@@ -99,9 +104,22 @@ pub async fn connect(key: &str) -> Result<tokio::net::windows::named_pipe::Named
     Ok(tokio::net::windows::named_pipe::ClientOptions::new().open(pipe(key)?)?)
 }
 
+pub fn managed() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::linux_service::available().is_some();
+    #[cfg(windows)]
+    return crate::windows_service::available();
+    #[cfg(target_os = "macos")]
+    false
+}
+
 #[cfg(unix)]
 pub async fn launch() -> Result<tokio::net::UnixStream> {
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "linux")]
+    if let Some(path) = crate::linux_service::available() {
+        return crate::linux_service::connect(path).await;
+    }
     let dir = tempfile::Builder::new()
         .prefix("litelink-")
         .tempdir_in("/tmp")?;
