@@ -2,6 +2,7 @@ mod config;
 mod mesh;
 mod platform;
 mod pty;
+mod startup;
 mod tls;
 mod web;
 
@@ -60,6 +61,8 @@ enum Action {
     Create,
     /// 凭令牌加入网络
     Join,
+    /// 从系统启动项运行已初始化的入口，不打开浏览器
+    Background,
     /// 仅启动内嵌 EasyTier 网络
     Mesh,
     /// 在空目录生成新的 HTTPS 证书和私钥，不覆盖已有文件
@@ -89,6 +92,10 @@ async fn main() -> Result<()> {
         print!("{}", include_str!("../THIRD_PARTY.txt"));
         return Ok(());
     }
+    let standard = args.dir.is_none()
+        && args.cert.is_none()
+        && args.listen == SocketAddr::from(([127, 0, 0, 1], 8443));
+    let background = matches!(args.action, Some(Action::Background));
     let dir = match args.dir {
         Some(d) => d,
         None => directories::BaseDirs::new()
@@ -128,6 +135,9 @@ async fn main() -> Result<()> {
     }
     let file = dir.join("device.json");
     let fresh = !file.try_exists()?;
+    if background {
+        ensure!(!fresh && standard, "自启需要已初始化的默认配置");
+    }
     let mut profile = if !fresh {
         ensure!(
             !matches!(args.action, Some(Action::Init)),
@@ -199,6 +209,9 @@ async fn main() -> Result<()> {
                     elevated,
                     external,
                     fresh,
+                    standard,
+                    #[cfg(windows)]
+                    background,
                     open: args.action.is_none(),
                 },
             )

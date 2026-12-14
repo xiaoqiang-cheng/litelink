@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && command -v systemctl >/dev/null; then
+    for link in /etc/systemd/system/multi-user.target.wants/litelink@*.service; do
+        [ -L "$link" ] || continue
+        unit=${link##*/}
+        uid=${unit#litelink@}
+        case ${uid%.service} in ''|*[!0-9]*) continue ;; esac
+        [ "$(readlink -f "$link")" = /usr/lib/systemd/system/litelink@.service ] || continue
+        systemctl disable "$unit"
+    done
+    if [ -d /run/systemd/system ]; then
+        systemctl stop 'litelink@*.service' || true
+    fi
+fi

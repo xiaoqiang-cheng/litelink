@@ -56,6 +56,7 @@ struct Service {
     tls: std::sync::RwLock<(TlsAcceptor, String)>,
     elevated: bool,
     external: bool,
+    standard: bool,
     setup: Mutex<Option<(String, Instant)>>,
     network: tokio::sync::Mutex<network::Network>,
     access: tokio::sync::Mutex<hosting::Access>,
@@ -88,6 +89,7 @@ impl Service {
             tls: std::sync::RwLock::new((launch.tls, launch.pin)),
             elevated: launch.elevated,
             external: launch.external,
+            standard: launch.standard,
             setup: Mutex::new(code.map(|v| (v, Instant::now()))),
             network: tokio::sync::Mutex::new(network::Network::new(plan)),
             access: tokio::sync::Mutex::new(hosting::Access::default()),
@@ -465,14 +467,47 @@ pub struct Launch {
     pub elevated: bool,
     pub external: bool,
     pub fresh: bool,
+    pub standard: bool,
+    #[cfg(windows)]
+    pub background: bool,
     pub open: bool,
 }
 
 pub async fn serve(profile: Profile, file: PathBuf, launch: Launch) -> Result<()> {
-    let listener = TcpListener::bind(launch.address).await?;
+    let listener = match TcpListener::bind(launch.address).await {
+        Ok(listener) => listener,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AddrInUse
+                && launch.standard
+                && launch.open
+                && !launch.fresh =>
+        {
+            // Reopening the installed shortcut must never send users to an unrelated listener.
+            let peer = Peer {
+                name: String::new(),
+                address: launch.address,
+                pin: launch.pin.clone(),
+            };
+            if matches!(
+                timeout(Duration::from_secs(3), tls::connect(&peer)).await,
+                Ok(Ok(_))
+            ) {
+                let url = format!("https://{}/", launch.address);
+                println!("LiteLink 已在运行 {url}");
+                let _ = crate::platform::open_browser(&url);
+                return Ok(());
+            }
+            return Err(error.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
     let address = listener.local_addr()?;
     let fresh = launch.fresh;
     let open = launch.open;
+    #[cfg(windows)]
+    let detached = launch.background;
+    #[cfg(not(windows))]
+    let detached = false;
     let code = if fresh { Some(random::<24>()?) } else { None };
     let app = Service::new(profile, file, launch, address, code.clone())?;
     let mut url = format!("https://{address}/");
@@ -480,6 +515,13 @@ pub async fn serve(profile: Profile, file: PathBuf, launch: Launch) -> Result<()
         url.push_str(&format!("#setup={code}"));
     }
     println!("浏览器入口 https://{address}/  ·  Ctrl+C 停止");
+    #[cfg(windows)]
+    if detached {
+        // SAFETY: FreeConsole takes no arguments. A detached process has no Ctrl+C handler.
+        unsafe {
+            windows_sys::Win32::System::Console::FreeConsole();
+        }
+    }
     spawn_listener(&app, listener, app.closing.clone());
     if !fresh {
         hosting::restore(&app).await;
@@ -491,7 +533,7 @@ pub async fn serve(profile: Profile, file: PathBuf, launch: Launch) -> Result<()
     if fresh && (!launched || std::io::stdout().is_terminal()) {
         println!("首次设置链接（15 分钟内有效，请勿分享） {url}");
     }
-    tokio::select! {_=crate::shutdown()=>{},_=app.closing.cancelled()=>{}}
+    tokio::select! {_=crate::shutdown(), if !detached=>{},_=app.closing.cancelled()=>{}}
     app.closing.cancel();
     let _ = timeout(Duration::from_secs(5), async {
         while app.network.lock().await.busy() {

@@ -26,6 +26,10 @@
     data=host=mode=null;
     $('net-form').reset();
     $('host-form').reset();
+    $('startup-form').reset();
+    show('startup-card',false);
+    show('startup-form',false);
+    text('startup-feedback','');
     $('discovered').replaceChildren();
     show('net-form',false);
     for(const id of ['net-summary','net-options','net-guide','discovery','host-form'])show(id,false);
@@ -175,9 +179,37 @@
     text('access-info','主入口 '+info.listen+(info.extra?' · 额外入口 '+info.extra:'')+
       (info.elevated?'。管理员模式仅允许回环地址。':'')+(info.warning?' 上次保存的额外入口未能启动。':''));
     $('host-address').value=info.extra||'';
+    const known=typeof info.startup.enabled==='boolean';
+    const toggle=$('startup-switch');
+    toggle.disabled=!known;
+    toggle.setAttribute('aria-checked',String(info.startup.enabled===true));
+    toggle.textContent=known?(info.startup.enabled?'已开启':'已关闭'):'不可用';
+    text('startup-description',info.startup.message+(known?' 自启不打开浏览器。恢复组网可能仍需系统授权。':''));
+    show('startup-card',true);
+    show('startup-form',false);
+    $('startup-form').reset();
     show('host-form',true);
     hostMode();
   }
+  $('startup-switch').onclick=()=>{
+    if(saving || !host || host.startup.enabled===null)return;
+    const opening=$('startup-form').hidden;
+    text('startup-confirm',host.startup.enabled?'确认关闭自启':'确认开启自启');
+    text('startup-feedback','');
+    $('startup-form').reset();
+    show('startup-form',opening);
+    if(opening)$('startup-password').focus();
+  };
+  $('startup-cancel').onclick=()=>{
+    $('startup-form').reset();
+    show('startup-form',false);
+    text('startup-feedback','');
+  };
+  $('startup-form').onsubmit=e=>{
+    e.preventDefault();
+    if(!host || typeof host.startup.enabled!=='boolean')return;
+    save({revision:host.revision,change:{action:'startup',enabled:!host.startup.enabled}},$('startup-password'));
+  };
   function hostMode(){
     const op=$('host-mode').value;
     const cert=op==='generate'||op==='import';
@@ -218,7 +250,13 @@
     saving=true;
     lock(true);
     $('host-mode').disabled=true;
-    report('正在提交…');
+    const startup=payload.change.action==='startup';
+    const notice=(message,error=false)=>{
+      if(!startup)return report(message,error);
+      text('startup-feedback',message);
+      $('startup-feedback').classList.toggle('problem',error);
+    };
+    notice('正在提交…');
     const body=JSON.stringify({...payload,instance:settings.instance,password:input.value});
     input.value='';
     try{
@@ -227,7 +265,7 @@
       if(result.status===401)return signedOut('登录已失效，请重新登录。');
       if(!result.ok){
         const invalid=tab==='network'?'请检查令牌、引导地址和固定私网 IP。':'请检查监听地址、证书、私钥或运行权限。';
-        return report(({400:invalid,422:invalid,403:'请核对当前入口密码。',409:'配置已改变或地址被占用，请刷新后重试。',413:'提交内容过大。',429:'验证次数过多，请稍后再试。'})[result.status]||'保存失败，请检查配置目录权限。',true);
+        return notice(({503:'系统未确认更改。请检查本机授权或启动项冲突，重新打开设置核对。',400:invalid,422:invalid,403:'请核对当前入口密码。',409:'配置已改变或地址被占用，请刷新后重试。',413:'提交内容过大。',429:'验证次数过多，请稍后再试。'})[result.status]||'保存失败，请检查配置目录权限。',true);
       }
       const info=await result.json();
       if(current!==epoch)return;
@@ -245,16 +283,26 @@
         report(payload.change.action==='forget'?'已退出本机网络。':'');
         $('settings').querySelector('.settings-body').scrollTop=0;
       }else{
+        if(startup){
+          const confirmed=info.startup.enabled===payload.change.enabled;
+          renderHost(info);
+          notice(confirmed?(info.startup.enabled?'已登记自启。':'已关闭自启，当前服务继续运行。'):'状态未确认，请重新打开设置核对。',!confirmed);
+          return;
+        }
         $('host-form').reset();
         renderHost(info);
         if(settings)settings.pin=info.pin;
         report(payload.change.action==='shutdown'?'已请求关闭，请查看本机进程。':'已应用。当前证书指纹可在「本机」查看。');
       }
-    }catch{report('未能确认操作结果，请检查本机网络与服务状态。',true);}
+    }catch{notice('未能确认操作结果，请检查本机网络与服务状态。',true);}
     finally{
       saving=false;
       lock(false);
       $('host-mode').disabled=false;
+      if(tab==='hosting' && host){
+        $('startup-switch').disabled=typeof host.startup.enabled!=='boolean';
+        $('host-submit').disabled=host.external && ['generate','import'].includes($('host-mode').value);
+      }
       if(current===epoch && tab==='network' && !document.hidden)timer=setTimeout(load,800);
     }
   }

@@ -58,7 +58,7 @@ def source():
         # A source ZIP can be built again without Git.
         paths = [ROOT / name for name in (".gitignore", ".gitattributes", "Cargo.toml", "Cargo.lock",
                                           "README.md", "THIRD_PARTY.txt", "WORKLOG.md", "build.py")]
-        for name in (".github/workflows", "src", "web", "tests", "third_party"):
+        for name in (".github/workflows", "src", "web", "tests", "package", "third_party"):
             paths.extend(sorted((ROOT / name).rglob("*")))
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         for p in paths:
@@ -84,11 +84,16 @@ def source():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--pack-existing", action="store_true", help="Use all five prebuilt Rust binaries")
+    parser.add_argument("--installers", action="store_true", help="Also build Windows setup and Debian packages")
     args = parser.parse_args()
+    if args.installers:
+        from package.installers import build
     OUT.mkdir(exist_ok=True, parents=True)
     outputs = [source()]
     for target in TARGETS if args.pack_existing else native():
         outputs.append(package(target))
+        if args.installers:
+            outputs.extend(build(target))
     with (OUT / "SHA256SUMS.txt").open("w", encoding="ascii") as checks:
         for p in outputs:
             checks.write(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + p.name + "\n")

@@ -138,6 +138,21 @@
    <section id="hosting" hidden>
     <div class="row"><h2>网页服务</h2><a target="_blank" rel="noopener" href="/licenses">依赖许可 ↗</a></div>
     <p id="access-info"></p>
+    <section id="startup-card" hidden>
+     <div class="row">
+      <strong>开机自启</strong>
+      <button type="button" role="switch" aria-checked="false" aria-label="开机自启" id="startup-switch" disabled></button>
+     </div>
+     <p id="startup-description"></p>
+     <form id="startup-form" hidden>
+      <label>当前入口密码<input type="password" id="startup-password" required autocomplete="current-password" maxlength="256"></label>
+      <div class="actions">
+       <button class="primary" id="startup-confirm">确认</button>
+       <button id="startup-cancel" type="button">取消</button>
+      </div>
+     </form>
+     <div id="startup-feedback" role="status"></div>
+    </section>
     <form id="host-form">
      <label>操作<select id="host-mode">
       <option value="listen">设置额外监听地址</option>

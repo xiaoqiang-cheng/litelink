@@ -1,4 +1,4 @@
-# LiteLink 0.3.0 · Rust 预览版
+# LiteLink 0.3.1 · Rust 预览版
 
 [![CI](https://github.com/xiaoqiang-cheng/litelink/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaoqiang-cheng/litelink/actions/workflows/ci.yml)
 
@@ -6,13 +6,37 @@
 
 ## 下载
 
-在 [GitHub Actions](https://github.com/xiaoqiang-cheng/litelink/actions/workflows/ci.yml?query=branch%3Amain) 打开 main 分支的成功构建，从 Artifacts 选择对应平台。下载构建产物需要登录 GitHub，运行 LiteLink 无须注册账号。解压外层文件后，用 SHA256SUMS.txt 核对平台压缩包和源码包，再解压平台压缩包。
+在 [GitHub Actions](https://github.com/xiaoqiang-cheng/litelink/actions/workflows/ci.yml?query=branch%3Amain) 打开 main 分支的成功构建，从 Artifacts 选择对应平台。下载构建产物需要登录 GitHub，运行 LiteLink 无须注册账号。解压外层文件后，用 SHA256SUMS.txt 核对平台压缩包和源码包，再选择安装包或便携版 ZIP。
 
 | 系统 | 架构 | 构建产物 |
 | --- | --- | --- |
 | Windows | x64 | `litelink-windows-amd64` |
 | Linux | x64 / ARM64 | `litelink-linux-amd64` / `litelink-linux-arm64` |
 | macOS | Apple Silicon / Intel | `litelink-darwin-arm64` / `litelink-darwin-amd64` |
+
+## 安装与开机自启
+
+- Windows x64 双击 `LiteLink-0.3.1-windows-amd64-setup.exe`，装入当前用户的 `%LOCALAPPDATA%\Programs\LiteLink`，创建开始菜单与桌面快捷方式。升级前先在「设置 → 服务」关闭 LiteLink。卸载用 Windows 的「已安装的应用」。
+- Debian / Ubuntu 根据 `dpkg --print-architecture` 选择对应的 DEB，在下载目录运行下面的命令。安装后从应用菜单打开，或以普通用户运行 `litelink`。使用 `sudo apt remove litelink` 卸载。
+- 安装不会自动启用启动项。卸载保留用户配置、证书和密码。使用便携版时，移动程序前请先在网页关闭自启。
+
+```sh
+sudo apt install ./litelink_0.3.1_$(dpkg --print-architecture).deb
+litelink
+```
+
+首次完成密码设置后，打开 **设置 → 服务 → 开机自启**，点开关，输入当前设备的入口密码确认。网页会重新读取系统状态。后台启动不打开浏览器，再次打开应用或访问 **https://127.0.0.1:8443** 即可登录。关闭自启不影响当前服务。手动关闭 LiteLink 后，下次系统启动或登录仍按自启设置运行。
+
+| 运行方式 | 生效时间和条件 |
+| --- | --- |
+| Windows | 当前用户登录后运行。若任务管理器禁用了 LiteLink，还需在那里恢复 |
+| DEB | systemd 开机运行，使用设置自启的普通用户身份，无需登录。更改时需本机系统授权 |
+| Linux 便携版 | 在支持 XDG 自动启动的桌面登录时运行 |
+| macOS 便携版 | 使用当前用户的 LaunchAgent，登录时运行 |
+
+自启仅支持默认配置目录、默认主入口和内置证书管理（含网页导入）。DEB 服务读取 `~/.config/LiteLink`。若本机没有可用的图形授权代理，请由管理员在该普通用户的终端运行 `sudo systemctl enable litelink@$(id -u).service`，关闭时把 `enable` 改为 `disable`。用 `systemctl is-enabled litelink@$(id -u).service` 核对。每台机器只应为一个用户开启，避免争用 8443 端口。
+
+自启启动的是 LiteLink 网页服务。此前启用的组网会尝试恢复，网卡权限可能仍需本机确认。没有可用授权的无桌面环境无法保证自动恢复虚拟网卡。
 
 ## 用网页完成首次组网
 
@@ -23,7 +47,7 @@
 5. 其他设备打开 LiteLink，点「组网 → 加入网络」，粘贴令牌，用各自入口密码确认。固定 IP 可留空。创建者自动选取私网 /24 的第一个地址，加入者连接到成员后由 EasyTier DHCP 分配地址。若与局域网冲突，请停止组网并修改地址，所有成员使用同一个私网段和各自唯一的 IP。
 6. 在「组网」检查本机虚拟 IP 与实时路由。「发现的设备」可直接填入目标登记表。首次登记需用可信渠道核对目标「本机」页的 SHA-256 指纹，确认端口后保存。已登记的目标可直接选择并用目标自己的密码打开终端。
 
-组网处于启动状态时退出 LiteLink，下次运行会自动尝试恢复，系统可能再次请求授权。点「停止组网」会保留配置并关闭自动恢复。停止后可修改引导地址和固定 IP，或「退出网络」删除本机网络配置。退出不会撤销已发出的令牌。没有后台服务或开机自启动。
+组网处于启动状态时退出 LiteLink，下次运行会自动尝试恢复，系统可能再次请求授权。点「停止组网」会保留配置并关闭自动恢复。停止后可修改引导地址和固定 IP，或「退出网络」删除本机网络配置。退出不会撤销已发出的令牌。程序自启和恢复组网分别管理。
 
 Windows 使用 UAC，macOS 使用系统管理员授权。Linux 需要 TUN 和可用的 pkexec 授权环境，未安装 pkexec 时尝试已有的非交互式 sudo 授权。无桌面服务器可以用 `./litelink serve` 启动、经受信任的本地转发访问回环入口，或使用下文独立的 `mesh` 命令。请勿给 Web 账户开放通用免密管理员权限。
 
@@ -35,7 +59,7 @@ Windows 使用 UAC，macOS 使用系统管理员授权。Linux 需要 TUN 和可
 | 组网 | 创建、加入、查看令牌、启停、查看虚拟 IP 和设备、修改地址、退出网络 |
 | 目标设备 | 添加、编辑、移除设备，最多 64 台。编辑或移除会断开到该设备的终端 |
 | 访问密码 | 改密后撤销所有登录会话并断开终端 |
-| 服务 | 增减额外监听地址，生成自签证书或导入 PEM 证书与私钥，查看依赖许可，关闭 LiteLink |
+| 服务 | 设置开机自启，增减额外监听地址，生成自签证书或导入 PEM 证书与私钥，查看依赖许可，关闭 LiteLink |
 
 普通用户通过网页组网时，LiteLink 会在虚拟 IP 上额外监听与主入口相同的端口。默认端口为 8443。界面显示「未开放」时请检查权限、防火墙和端口占用。管理员或 root 运行的网页入口只能使用回环地址。网页可以同时保留本机入口和一个额外入口。进程启动参数 `--dir` 和主入口 `--listen` 由启动时指定，网页不会替换运行中的主入口或访问任意系统路径。命令行指定的 `--cert` 与 `--key` 优先于网页证书，本次运行不可通过网页替换。
 
@@ -104,7 +128,7 @@ Windows 使用 UAC，macOS 使用系统管理员授权。Linux 需要 TUN 和可
 - 内置自签证书有效期为 730 天。用 `./litelink --dir ./new-tls --listen 192.168.1.20:8443 new-cert` 在新目录生成 P-256 证书，通过 `--cert` 和 `--key` 指定证书和私钥，重新核对并更新各入口的指纹。
 - `./litelink passwd` 修改密码，`./litelink forget office` 移除登记。命令行更改请在停止 Web 进程后进行，再启动生效。组网令牌泄露时需要轮换网络密钥并重新配置成员。移除入口的登记不会撤销已泄露的目标密码。
 - Web 登录有效期一小时，15 分钟没有输入和尺寸变化会关闭终端。退出登录撤销当前会话。每进程最多四条终端连接，认证请求全局每分钟最多十二次。关闭连接不会保留可恢复会话。
-- 尚无桌面控制、自动组网登记或无人值守服务安装。macOS 产物未经 Apple Developer ID 签名和公证，Windows 程序也未经代码签名，系统可能阻止运行。可用下方命令本地编译。
+- 尚无桌面控制或自动信任登记。macOS 产物未经 Apple Developer ID 签名和公证，Windows 程序也未经代码签名，系统可能阻止运行。可用下方命令本地编译。
 
 ## 构建与测试
 
@@ -116,7 +140,7 @@ cargo test --release --locked
 cargo fmt --check
 ```
 
-可执行文件位于 `target/release/litelink` 或 `target/release/litelink.exe`。在平台原生环境构建后，可用 `python3 build.py` 生成当前平台压缩包。Node、Python、编译器和 protoc 都不属于运行依赖。
+可执行文件位于 `target/release/litelink` 或 `target/release/litelink.exe`。在平台原生环境构建后，可用 `python3 build.py` 生成当前平台压缩包。安装包构建使用 Python 3.11+ 和 `python3 build.py --installers`，Windows 需要 NSIS 3，Linux 需要 dpkg-deb 和 readelf。已有五份二进制时，可在同时装有这些工具的 Linux 上运行 `python3 build.py --pack-existing --installers`。Node、Python、编译器和 protoc 都不属于运行依赖。
 
 - Linux/macOS 运行 `python3 tests/linux_web.py target/release/litelink`，验证真实 shell、跨节点 TLS、窗口缩放和注销。
 - Linux 在支持非特权用户命名空间、TUN、veth、iproute2 和 ping 的环境中运行 `bash tests/mesh.sh target/release/litelink`，验证网页创建与加入、自动分配地址、重启恢复、退出网络和独立 CLI 组网到跨网终端的全流程。此项需要 Python 3.12 或更高版本。

@@ -90,6 +90,53 @@ async function firstUse(browser){
   await page.click('[data-page=hosting]');
   await page.waitForSelector('#host-form:visible');
   const initial=await (await context.request.get(host+'/hosting')).json();
+  assert.equal(initial.startup.enabled,null);
+  assert(await page.isDisabled('#startup-switch'));
+  assert.equal((await context.request.post(host+'/hosting',{headers:{Origin:host},
+    data:{password,instance:initial.instance,revision:initial.revision,change:{action:'startup',enabled:true}}})).status(),409);
+  await page.setViewportSize({width:375,height:740});
+  await measure();
+  if(process.env.LITELINK_SCREENSHOTS)await page.screenshot({path:'.tools/startup-mobile.png'});
+  // The isolated server cannot change this account's login items. Exercise the UI
+  // with a fixture here; startup.py and the native registry test verify OS writes.
+  let enabled=false;
+  const writes=[];
+  await page.route(host+'/hosting',async route=>{
+    const req=route.request();
+    if(req.method()==='POST'){
+      const body=req.postDataJSON();
+      writes.push(body.change);
+      if(body.password!==password)return route.fulfill({status:403});
+      enabled=body.change.enabled;
+    }
+    return route.fulfill({json:{...initial,startup:{enabled,mode:'login',message:'当前用户登录后启动。'}}});
+  });
+  await page.click('[data-page=entry]');
+  await page.click('[data-page=hosting]');
+  await page.waitForSelector('#startup-switch:enabled');
+  await page.click('#startup-switch');
+  await page.fill('#startup-password','cancelled');
+  await page.click('#startup-cancel');
+  assert.equal(await page.inputValue('#startup-password'),'');
+  assert.equal(writes.length,0);
+  await page.click('#startup-switch');
+  await page.fill('#startup-password','incorrect');
+  await page.click('#startup-confirm');
+  await page.waitForSelector('#startup-feedback.problem');
+  assert.equal(await page.getAttribute('#startup-switch','aria-checked'),'false');
+  for(const want of [true,false]){
+    if(!want)await page.click('#startup-switch');
+    await page.fill('#startup-password',password);
+    await page.click('#startup-confirm');
+    await page.waitForSelector('#startup-switch[aria-checked="'+want+'"]:enabled');
+    assert.deepEqual(writes.at(-1),{action:'startup',enabled:want});
+    await measure();
+  }
+  await page.unroute(host+'/hosting');
+  await page.click('[data-page=entry]');
+  await page.click('[data-page=hosting]');
+  await page.waitForSelector('#startup-switch:disabled');
+  await page.setViewportSize({width:1080,height:800});
   await page.selectOption('#host-mode','generate');
   await page.fill('#host-password',password);
   page.once('dialog',dlg=>dlg.accept());

@@ -60,10 +60,23 @@ pub(super) struct Access {
     revision: u64,
 }
 impl Access {
-    fn view(&self, app: &App) -> Json<serde_json::Value> {
+    async fn view(&self, app: &App) -> Json<serde_json::Value> {
+        let startup = if !app.standard {
+            crate::startup::State::unavailable(
+                "自启仅适用于默认配置目录、默认主入口和内置证书管理。",
+            )
+        } else {
+            crate::startup::status(true, None)
+                .await
+                .unwrap_or_else(|_| {
+                    crate::startup::State::unavailable(
+                        "无法读取系统启动项。请检查运行账户、安装位置及系统服务。",
+                    )
+                })
+        };
         Json(
             serde_json::json!({"instance":app.instance,"revision":self.revision,"extra":self.extra.as_ref().map(|v|v.0),
-            "warning":self.warning,"external":app.external,"elevated":app.elevated,
+            "startup":startup,"warning":self.warning,"external":app.external,"elevated":app.elevated,
             "listen":app.listen,"pin":app.tls.read().unwrap().1 }),
         )
     }
@@ -84,12 +97,13 @@ enum Operation {
     Listen { address: Option<SocketAddr> },
     Generate { ip: Option<std::net::IpAddr> },
     Import { cert: String, key: String },
+    Startup { enabled: bool },
     Shutdown,
 }
 type Output = Result<Json<serde_json::Value>, Status>;
 pub(super) async fn get(State(app): State<App>, h: HeaderMap) -> Output {
     app.session(&h)?;
-    Ok(app.access.lock().await.view(&app))
+    Ok(app.access.lock().await.view(&app).await)
 }
 
 async fn bind(app: &App, addr: SocketAddr) -> Result<TcpListener, Status> {
@@ -138,7 +152,7 @@ pub(super) async fn update(
     match req.change {
         Operation::Listen { address } => {
             if address.is_some() && address == access.extra.as_ref().map(|v| v.0) {
-                return Ok(access.view(&app));
+                return Ok(access.view(&app).await);
             }
             let pending = if let Some(a) = address {
                 Some((a, bind(&app, a).await?))
@@ -160,6 +174,14 @@ pub(super) async fn update(
                 access.extra = Some((a, token));
             }
             access.warning = false;
+        }
+        Operation::Startup { enabled } => {
+            if !app.standard {
+                return Err(Status::CONFLICT);
+            }
+            crate::startup::status(app.standard, Some(enabled))
+                .await
+                .map_err(|_| Status::SERVICE_UNAVAILABLE)?;
         }
         Operation::Shutdown => {
             let closing = app.closing.clone();
@@ -193,5 +215,5 @@ pub(super) async fn update(
         }
     }
     access.revision += 1;
-    Ok(access.view(&app))
+    Ok(access.view(&app).await)
 }

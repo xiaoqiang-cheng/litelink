@@ -139,3 +139,14 @@ nav button{flex:1;background:#2b3d56;color:#fff;border:none;padding:8px}
 #net-guide{border-top:1px solid var(--line);margin-top:22px;padding-top:14px}
 #network #net-guide h3{font-size:14px;margin-top:0}
 #network #net-guide p{font-size:13px}
+
+#startup-card{padding:15px 16px;border:1px solid var(--line);background:#f7faff;border-radius:12px;margin-bottom:20px}
+#startup-card #startup-description{font-size:13px;margin:6px 0 0}
+#startup-form{margin-top:12px}
+#startup-switch{display:flex;flex-direction:row-reverse;gap:10px;align-items:center;font-size:13px;color:#526783;background:none;border:0;padding:4px}
+#startup-switch:before{content:"";height:22px;width:40px;border-radius:12px;background:radial-gradient(circle at 11px 50%,white 8px,transparent 9px),#8292a7}
+#startup-switch[aria-checked=true]:before{background:radial-gradient(circle at 29px 50%,white 8px,transparent 9px),var(--blue)}
+#startup-switch[aria-checked=true]{color:var(--blue)}
+#startup-switch:disabled{cursor:default}
+#startup-feedback:not(:empty){margin-top:10px;font-size:13px;color:#007650}
+#startup-card #startup-feedback.problem{color:#b82f29}
