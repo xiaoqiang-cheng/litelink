@@ -1,4 +1,4 @@
-"""Build opt-in, per-user Windows and Debian installations from release binaries."""
+"""Build per-user Windows and Debian installations from release binaries."""
 import os
 from pathlib import Path
 import re

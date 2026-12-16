@@ -10,7 +10,7 @@ mod web;
 #[cfg(windows)]
 mod windows_service;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use config::{Peer, Profile};
 use std::{
@@ -24,8 +24,8 @@ use std::{
 struct Options {
     #[arg(long)]
     dir: Option<PathBuf>,
-    #[arg(long, default_value = "127.0.0.1:8443")]
-    listen: SocketAddr,
+    #[arg(long)]
+    listen: Option<SocketAddr>,
     #[arg(long)]
     name: Option<String>,
     #[arg(long, requires = "key")]
@@ -35,10 +35,10 @@ struct Options {
     #[arg(long)]
     seed: Option<String>,
     /// 本机组网端口，与令牌中的公网地址独立
-    #[arg(long, default_value_t=mesh::DEFAULT_PORT, value_parser=clap::value_parser!(u16).range(1024..))]
-    mesh_port: u16,
-    #[arg(long, value_enum, default_value = "both")]
-    transport: mesh::Transport,
+    #[arg(long, value_parser=clap::value_parser!(u16).range(1024..))]
+    mesh_port: Option<u16>,
+    #[arg(long, value_enum)]
+    transport: Option<mesh::Transport>,
     #[arg(long)]
     ip: Option<Ipv4Addr>,
     #[command(subcommand)]
@@ -82,7 +82,17 @@ enum Action {
     Create,
     /// 凭令牌加入网络
     Join,
-    /// 从系统启动项运行已初始化的入口，不打开浏览器
+    /// 保存启动参数，下次启动时使用
+    Configure {
+        /// 清除之前保存的启动参数，保留自启开关
+        #[arg(long)]
+        reset: bool,
+    },
+    /// 安装后以当前用户启动并打开网页
+    Install,
+    /// 打开正在运行的入口，无桌面时显示链接
+    Open,
+    /// 从系统启动项运行，不打开浏览器
     Background,
     /// 仅启动内嵌 EasyTier 网络
     Mesh,
@@ -120,25 +130,88 @@ async fn main() -> Result<()> {
         Some(Action::RemoveAdapter) => return windows_service::uninstall(),
         _ => {}
     }
-    let mesh_listen = mesh::Listen {
-        port: args.mesh_port,
-        transport: args.transport,
-    };
     if matches!(args.action, Some(Action::Licenses)) {
         print!("{}", include_str!("../THIRD_PARTY.txt"));
         return Ok(());
     }
-    let standard = args.dir.is_none()
-        && args.cert.is_none()
-        && args.listen == SocketAddr::from(([127, 0, 0, 1], 8443));
     let background = matches!(args.action, Some(Action::Background));
-    let dir = match args.dir {
-        Some(d) => d,
-        None => directories::BaseDirs::new()
-            .context("没有用户配置目录")?
-            .config_dir()
-            .join("LiteLink"),
+    let install = matches!(args.action, Some(Action::Install));
+    let explicit_dir = args.dir.is_some();
+    let saved = if !explicit_dir
+        || matches!(
+            args.action,
+            Some(Action::Configure { .. } | Action::Background | Action::Install)
+        ) {
+        startup::Plan::read()?
+    } else {
+        None
     };
+    let enabled = saved.as_ref().is_none_or(|s| s.enabled);
+    if background && !enabled {
+        return Ok(());
+    }
+    if install {
+        ensure!(!config::elevated()?, "请从普通用户桌面打开 LiteLink");
+    }
+    let previous = saved.as_ref().filter(|_| {
+        !explicit_dir && !matches!(args.action, Some(Action::Configure { reset: true }))
+    });
+    let absolute = |p: PathBuf| std::path::absolute(p);
+    let dir = args
+        .dir
+        .map(absolute)
+        .transpose()?
+        .or_else(|| previous.map(|s| s.dir.clone()))
+        .unwrap_or(startup::base()?);
+    let listen = args
+        .listen
+        .or_else(|| previous.map(|s| s.listen))
+        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8443)));
+    let cert = args
+        .cert
+        .map(absolute)
+        .transpose()?
+        .or_else(|| previous.and_then(|s| s.cert.clone()));
+    let key = args
+        .key
+        .map(absolute)
+        .transpose()?
+        .or_else(|| previous.and_then(|s| s.key.clone()));
+    let mesh_listen = mesh::Listen {
+        port: args
+            .mesh_port
+            .or_else(|| previous.map(|s| s.mesh.port))
+            .unwrap_or(mesh::DEFAULT_PORT),
+        transport: args
+            .transport
+            .or_else(|| previous.map(|s| s.mesh.transport))
+            .unwrap_or_default(),
+    };
+    let plan = startup::Plan {
+        dir: dir.clone(),
+        listen,
+        cert: cert.clone(),
+        key: key.clone(),
+        mesh: mesh_listen,
+        enabled,
+    };
+    if matches!(args.action, Some(Action::Configure { .. })) {
+        if let (Some(c), Some(k)) = (&cert, &key) {
+            tls::server(c, k)?;
+        }
+        ensure!(
+            !config::elevated()? || listen.ip().is_loopback(),
+            "请使用普通账户配置非本机 Web 终端"
+        );
+        plan.save()?;
+        println!("启动配置已保存，下次启动使用 https://{listen}/");
+        return Ok(());
+    }
+    let first_desktop =
+        args.action.is_none() && !explicit_dir && saved.is_none() && !config::elevated()?;
+    if matches!(args.action, Some(Action::Open)) {
+        ensure!(dir.is_dir(), "请先启动 LiteLink");
+    }
     fs::create_dir_all(&dir)?;
     #[cfg(unix)]
     {
@@ -150,7 +223,7 @@ async fn main() -> Result<()> {
     }
     match args.action {
         Some(Action::NewCert) => {
-            tls::generate(&dir, args.listen.ip())?;
+            tls::generate(&dir, listen.ip())?;
             let (_, pin) = tls::server(&dir.join("cert.pem"), &dir.join("key.pem"))?;
             println!(
                 "已在 {} 生成新证书。更新其他入口的登记指纹后再使用。\n证书 SHA-256 {pin}",
@@ -172,9 +245,6 @@ async fn main() -> Result<()> {
     }
     let file = dir.join("device.json");
     let fresh = !file.try_exists()?;
-    if background {
-        ensure!(!fresh && standard, "自启需要已初始化的默认配置");
-    }
     let mut profile = if !fresh {
         ensure!(
             !matches!(args.action, Some(Action::Init)),
@@ -183,17 +253,27 @@ async fn main() -> Result<()> {
         Profile::read(&file)?
     } else {
         ensure!(
-            matches!(args.action, Some(Action::Init | Action::Serve) | None),
+            matches!(
+                args.action,
+                Some(
+                    Action::Init
+                        | Action::Serve
+                        | Action::Background
+                        | Action::Install
+                        | Action::Open
+                ) | None
+            ),
             "请先运行 litelink init"
         );
         let name = args
             .name
             .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
-        if args.cert.is_none()
+        if !matches!(args.action, Some(Action::Open))
+            && cert.is_none()
             && !dir.join("cert.pem").try_exists()?
             && !dir.join("identity.pem").try_exists()?
         {
-            tls::generate(&dir, args.listen.ip())?;
+            tls::generate(&dir, listen.ip())?;
         }
         if matches!(args.action, Some(Action::Init)) {
             let p = Profile::create(name)?;
@@ -215,9 +295,8 @@ async fn main() -> Result<()> {
             });
         }
         _ => {
-            let external = args.cert.is_some();
             let identity = dir.join("identity.pem");
-            let (acceptor, pin) = if let (Some(cert), Some(key)) = (args.cert, args.key) {
+            let (acceptor, pin) = if let (Some(cert), Some(key)) = (cert, key) {
                 tls::server(&cert, &key)?
             } else if identity.try_exists()? {
                 tls::server(&identity, &identity)?
@@ -230,7 +309,7 @@ async fn main() -> Result<()> {
             }
             let elevated = config::elevated()?;
             ensure!(
-                !elevated || args.listen.ip().is_loopback(),
+                !elevated || listen.ip().is_loopback(),
                 "请使用普通账户运行非本机 Web 终端"
             );
             if elevated {
@@ -242,15 +321,19 @@ async fn main() -> Result<()> {
                 web::Launch {
                     pin,
                     tls: acceptor,
-                    address: args.listen,
+                    address: listen,
                     elevated,
                     mesh_listen,
-                    external,
                     fresh,
-                    standard,
-                    #[cfg(windows)]
+                    plan,
+                    register: enabled && (install || first_desktop),
                     background,
-                    open: args.action.is_none(),
+                    #[cfg(windows)]
+                    desktop: install || first_desktop,
+                    open_only: matches!(args.action, Some(Action::Open)),
+                    open: install
+                        || args.action.is_none()
+                        || matches!(args.action, Some(Action::Open)),
                 },
             )
             .await;

@@ -1,5 +1,47 @@
 #!/bin/sh
 set -e
-if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
-    systemctl daemon-reload
+[ "$1" = configure ] || exit 0
+if [ ! -d /run/systemd/system ]; then
+    echo "LiteLink: open LiteLink from the desktop menu to finish setup."
+    exit 0
 fi
+systemctl daemon-reload
+# Bind only to the installing user or the active desktop. Never run the Web
+# service under root or guess a UID from a list of home directories.
+uid=${SUDO_UID:-${PKEXEC_UID:-}}
+if [ -z "$uid" ]; then
+    session=$(loginctl show-seat seat0 -p ActiveSession --value 2>/dev/null || true)
+    if [ -n "$session" ]; then
+        uid=$(loginctl show-session "$session" -p User --value 2>/dev/null || true)
+    fi
+fi
+case "$uid" in ''|0*|*[!0-9]*) uid='' ;; esac
+if [ -z "$uid" ] || ! getent passwd "$uid" >/dev/null || [ "$uid" -lt 1000 ]; then
+    echo 'LiteLink: run litelink install as your regular user to finish setup.'
+    exit 0
+fi
+unit="litelink@$uid.service"
+# Never assign an unattended upgrade to a new user.
+if [ -n "${2:-}" ] && ! systemctl is-enabled --quiet "$unit"; then
+    exit 0
+fi
+if ! systemctl enable --now "$unit"; then
+    echo 'LiteLink: could not start the service. Check systemctl status for your account.'
+    exit 0
+fi
+# Use the desktop manager's own environment instead of forwarding root's.
+# No onboarding URL is written to apt output, argv of systemd-run or the journal.
+if [ -z "${2:-}" ] && [ -S "/run/user/$uid/bus" ]; then
+    user=$(id -nu "$uid")
+    runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+        systemd-run --user --quiet --collect --property=StandardOutput=null \
+        --property=StandardError=null /bin/sh -c '
+            if [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
+                for attempt in 1 2 3 4 5; do
+                    /usr/bin/litelink open && exit 0
+                    sleep 1
+                done
+            fi' || true
+fi
+echo 'LiteLink: run litelink open as your regular user to retrieve the setup link.'

@@ -55,8 +55,7 @@ struct Service {
     file: PathBuf,
     tls: std::sync::RwLock<(TlsAcceptor, String)>,
     elevated: bool,
-    external: bool,
-    standard: bool,
+    plan: crate::startup::Plan,
     setup: Mutex<Option<(String, Instant)>>,
     network: tokio::sync::Mutex<network::Network>,
     access: tokio::sync::Mutex<hosting::Access>,
@@ -88,8 +87,7 @@ impl Service {
             file,
             tls: std::sync::RwLock::new((launch.tls, launch.pin)),
             elevated: launch.elevated,
-            external: launch.external,
-            standard: launch.standard,
+            plan: launch.plan,
             setup: Mutex::new(code.map(|v| (v, Instant::now()))),
             network: tokio::sync::Mutex::new(network::Network::new(plan, launch.mesh_listen)),
             access: tokio::sync::Mutex::new(hosting::Access::default()),
@@ -465,54 +463,91 @@ pub struct Launch {
     pub tls: TlsAcceptor,
     pub address: SocketAddr,
     pub elevated: bool,
-    pub external: bool,
     pub fresh: bool,
     pub mesh_listen: crate::mesh::Listen,
-    pub standard: bool,
-    #[cfg(windows)]
+    pub plan: crate::startup::Plan,
+    pub register: bool,
+    pub open_only: bool,
     pub background: bool,
+    #[cfg(windows)]
+    pub desktop: bool,
     pub open: bool,
 }
 
 pub async fn serve(profile: Profile, file: PathBuf, launch: Launch) -> Result<()> {
-    let listener = match TcpListener::bind(launch.address).await {
-        Ok(listener) => listener,
-        Err(error)
-            if error.kind() == std::io::ErrorKind::AddrInUse
-                && launch.standard
-                && launch.open
-                && !launch.fresh =>
-        {
-            // Reopening the installed shortcut must never send users to an unrelated listener.
+    let code_path = file.with_file_name(format!("setup-{}.code", launch.address.port()));
+    let binding = if launch.open_only {
+        None
+    } else {
+        Some(TcpListener::bind(launch.address).await)
+    };
+    let listener = match binding {
+        Some(Ok(listener)) => listener,
+        Some(Err(e)) if !launch.open || e.kind() != std::io::ErrorKind::AddrInUse => {
+            return Err(e.into());
+        }
+        _ => {
             let peer = Peer {
                 name: String::new(),
                 address: launch.address,
                 pin: launch.pin.clone(),
             };
-            if matches!(
-                timeout(Duration::from_secs(3), tls::connect(&peer)).await,
-                Ok(Ok(_))
-            ) {
-                let url = format!("https://{}/", launch.address);
-                println!("LiteLink 已在运行 {url}");
-                let _ = crate::platform::open_browser(&url);
-                return Ok(());
+            // A shortcut may reopen a pending installation only after the running
+            // listener proves it owns the expected TLS identity.
+            let mut connected = false;
+            for _ in 0..if launch.open_only { 25 } else { 1 } {
+                if matches!(
+                    timeout(Duration::from_secs(3), tls::connect(&peer)).await,
+                    Ok(Ok(_))
+                ) {
+                    connected = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            return Err(error.into());
+            anyhow::ensure!(
+                connected,
+                "无法确认正在运行的 LiteLink，请检查启动状态和端口"
+            );
+            let mut url = format!("https://{}/", launch.address);
+            if launch.fresh
+                && let Ok(code) = std::fs::read_to_string(&code_path)
+                && code.len() == 32
+                && code
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            {
+                url.push_str("#setup=");
+                url.push_str(&code);
+            }
+            println!("LiteLink 已在运行 https://{}/", launch.address);
+            if (!launch.address.ip().is_loopback() || crate::platform::open_browser(&url).is_err())
+                && launch.fresh
+            {
+                println!("首次设置链接（请勿分享） {url}");
+            }
+            return Ok(());
         }
-        Err(error) => return Err(error.into()),
     };
     let address = listener.local_addr()?;
     let fresh = launch.fresh;
+    let background = launch.background;
+    if launch.register
+        && launch.address.port() != 0
+        && let Err(err) = crate::startup::status(&launch.plan, Some(true)).await
+    {
+        eprintln!("无法登记自启，请在本机设置中核对。{err}");
+    }
     let open = launch.open;
     #[cfg(windows)]
-    let detached = launch.background;
+    let detached = launch.background || launch.desktop;
     #[cfg(not(windows))]
     let detached = false;
     let code = if fresh { Some(random::<24>()?) } else { None };
     let app = Service::new(profile, file, launch, address, code.clone())?;
     let mut url = format!("https://{address}/");
     if let Some(code) = code {
+        crate::config::write(&code_path, code.as_bytes(), true)?;
         url.push_str(&format!("#setup={code}"));
     }
     println!("浏览器入口 https://{address}/  ·  Ctrl+C 停止");
@@ -531,10 +566,28 @@ pub async fn serve(profile: Profile, file: PathBuf, launch: Launch) -> Result<()
     let launched =
         open && address.ip().is_loopback() && crate::platform::open_browser(&url).is_ok();
     use std::io::IsTerminal;
-    if fresh && (!launched || std::io::stdout().is_terminal()) {
+    if fresh && !background && (!launched || std::io::stdout().is_terminal()) {
         println!("首次设置链接（15 分钟内有效，请勿分享） {url}");
     }
-    tokio::select! {_=crate::shutdown(), if !detached=>{},_=app.closing.cancelled()=>{}}
+    let wait = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(900)).await;
+            let mut guard = app.setup.lock().unwrap();
+            if guard.is_none() {
+                break;
+            }
+            if let Ok(next) = random::<24>()
+                && crate::config::write(&code_path, next.as_bytes(), true).is_ok()
+            {
+                *guard = Some((next, Instant::now()));
+            }
+        }
+        std::future::pending::<()>().await
+    };
+    tokio::select! {_=crate::shutdown(), if !detached=>{},_=app.closing.cancelled()=>{},_=wait, if fresh=>{}}
+    if fresh && app.setup.lock().unwrap().is_some() {
+        let _ = std::fs::remove_file(code_path);
+    }
     app.closing.cancel();
     let _ = timeout(Duration::from_secs(5), async {
         while app.network.lock().await.busy() {

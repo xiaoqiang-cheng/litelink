@@ -1,7 +1,79 @@
-//! Explicit opt-in only. The browser selects a boolean, never a path, user or command.
+//! The browser selects a boolean, never a path, user or command.
+use anyhow::Context;
 use anyhow::{Result, ensure};
-use serde::Serialize;
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+
+// The OS launches a fixed executable with a single literal argument. Only the
+// local CLI can supply paths. No browser input ever becomes a command line.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    pub dir: PathBuf,
+    pub listen: SocketAddr,
+    pub cert: Option<PathBuf>,
+    pub key: Option<PathBuf>,
+    pub mesh: crate::mesh::Listen,
+    pub enabled: bool,
+}
+
+pub fn base() -> Result<PathBuf> {
+    let dirs = directories::BaseDirs::new().context("没有用户配置目录")?;
+    #[cfg(target_os = "linux")]
+    if native::packaged(&std::env::current_exe()?) {
+        // The system service has no desktop XDG environment.
+        return Ok(dirs.home_dir().join(".config/LiteLink"));
+    }
+    Ok(dirs.config_dir().join("LiteLink"))
+}
+
+impl Plan {
+    pub fn read() -> Result<Option<Self>> {
+        let path = base()?.join("startup.json");
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        ensure!(path.metadata()?.len() <= 65536, "启动配置过大");
+        let plan: Self = serde_json::from_slice(&fs::read(path)?)?;
+        ensure!(
+            plan.dir.is_absolute()
+                && plan.cert.is_some() == plan.key.is_some()
+                && plan
+                    .cert
+                    .iter()
+                    .chain(plan.key.iter())
+                    .all(|p| p.is_absolute())
+                && plan.mesh.port >= 1024
+                && plan.listen.port() != 0,
+            "启动配置无效"
+        );
+        Ok(Some(plan))
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let root = base()?;
+        fs::create_dir_all(&root)?;
+        let bytes = serde_json::to_vec_pretty(self)?;
+        ensure!(
+            bytes.len() <= 65536 && self.listen.port() != 0,
+            "自启需固定端口和有效路径"
+        );
+        crate::config::write(&root.join("startup.json"), &bytes, true)
+    }
+
+    fn matches(&self, active: &Self) -> bool {
+        self.dir == active.dir
+            && self.listen == active.listen
+            && self.cert == active.cert
+            && self.key == active.key
+            && self.mesh.port == active.mesh.port
+            && self.mesh.transport == active.mesh.transport
+    }
+}
 
 #[derive(Serialize)]
 pub struct State {
@@ -20,12 +92,49 @@ impl State {
     }
 }
 
-pub async fn status(standard: bool, change: Option<bool>) -> Result<State> {
-    ensure!(standard, "只支持默认入口和配置目录");
+pub async fn status(active: &Plan, change: Option<bool>) -> Result<State> {
+    if active.listen.port() == 0 {
+        ensure!(change.is_none(), "自启需要固定端口");
+        return Ok(State::unavailable(
+            "本次使用随机端口，指定固定端口后即可自启。",
+        ));
+    }
     let exe = std::env::current_exe()?;
-    let state = native::apply(&exe, change).await?;
+    let mut stored = Plan::read()?;
+    let mut state = native::apply(&exe, None).await?;
     if let Some(enabled) = change {
-        ensure!(state.enabled == Some(enabled), "系统未确认启动设置");
+        let mut next = active.clone();
+        next.enabled = enabled;
+        // A DEB unit is registered by the administrator once. Its unprivileged
+        // process checks the user's preference before opening any listeners.
+        if state.mode != "boot" || (enabled && state.enabled != Some(true)) {
+            state = native::apply(&exe, Some(enabled)).await?;
+            ensure!(state.enabled == Some(enabled), "系统未确认启动设置");
+        }
+        if let Err(err) = next.save() {
+            if enabled && state.mode != "boot" && stored.as_ref().is_none_or(|s| !s.enabled) {
+                let _ = native::apply(&exe, Some(false)).await;
+            }
+            return Err(err);
+        }
+        stored = Plan::read()?;
+    }
+    if state.enabled == Some(true) {
+        if let Some(plan) = stored {
+            state.enabled = Some(plan.enabled && plan.matches(active));
+            if plan.enabled && !plan.matches(active) {
+                state.message = "其他配置已开启自启。开启后将改用本次启动参数。";
+            }
+        } else if active.dir != base()?
+            || active.listen != SocketAddr::from(([127, 0, 0, 1], 8443))
+            || active.cert.is_some()
+        {
+            state.enabled = Some(false);
+            state.message = "开启后将改用本次启动参数。";
+        }
+    }
+    if let Some(enabled) = change {
+        ensure!(state.enabled == Some(enabled), "未确认启动设置");
     }
     Ok(state)
 }
@@ -55,18 +164,18 @@ mod native {
             _ => anyhow::bail!("无法确认 systemd 服务状态"),
         }
     }
+    pub(super) fn packaged(exe: &Path) -> bool {
+        exe == Path::new(APP)
+            && Path::new(UNIT).is_file()
+            && Path::new("/run/systemd/system").is_dir()
+    }
     pub async fn apply(exe: &Path, change: Option<bool>) -> Result<State> {
-        if exe == Path::new(APP) && Path::new(UNIT).is_file() {
+        if packaged(exe) {
             // SAFETY: geteuid has no arguments or failure mode.
             let uid = unsafe { libc::geteuid() };
             ensure!(
                 uid != 0 && Path::new("/run/systemd/system").is_dir(),
                 "需要普通账户和 systemd"
-            );
-            let dirs = directories::BaseDirs::new().ok_or_else(|| anyhow::anyhow!("无用户目录"))?;
-            ensure!(
-                dirs.config_dir() == dirs.home_dir().join(".config"),
-                "系统服务需要默认用户配置目录"
             );
             let unit = format!("litelink@{uid}.service");
             let mut enabled = system_state(&unit).await?;
@@ -83,7 +192,7 @@ mod native {
             return Ok(State {
                 enabled: Some(enabled),
                 mode: "boot",
-                message: "系统启动时以当前用户运行，无需登录。修改需系统授权。",
+                message: "开机后自动运行，无需登录。",
             });
         }
         ensure!(
@@ -149,7 +258,7 @@ mod native {
         Ok(State {
             enabled: Some(enabled),
             mode: "login",
-            message: "当前用户登录 macOS 后启动。可在系统设置的登录项中查看。",
+            message: "登录 macOS 后自动运行。",
         })
     }
 }
@@ -258,7 +367,7 @@ mod native {
         Ok(State {
             enabled: Some(enabled),
             mode: "login",
-            message: "当前用户登录 Windows 后启动。若在任务管理器中禁用了启动项，还需在那里启用。",
+            message: "登录 Windows 后自动运行。",
         })
     }
 }

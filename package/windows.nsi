@@ -35,12 +35,12 @@ VIAddVersionKey "LegalCopyright" "LiteLink contributors"
 !endif
 
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TEXT "LiteLink 提供私人组网和浏览器终端。安装将请求管理员权限，在 Program Files 中安装按需启动的 LiteLinkMesh 网卡服务。Web 入口仍由普通用户运行。$\r$\n$\r$\n升级前请在网页的「设置 → 服务」中关闭 LiteLink。安装后可在同一页面开启登录自启。"
+!define MUI_WELCOMEPAGE_TEXT "LiteLink 提供私人组网和浏览器终端。安装将请求管理员权限，在 Program Files 中安装按需启动的 LiteLinkMesh 网卡服务。Web 入口仍由普通用户运行。$\r$\n$\r$\n升级前请在网页的「设置 → 本机」中关闭 LiteLink。安装后自动打开网页，默认登录自启，可在同一页面关闭。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TEXT "已安装 LiteLink。请从开始菜单或桌面打开 LiteLink，使用普通用户完成网页设置。"
+!define MUI_FINISHPAGE_TEXT "已安装 LiteLink。请在浏览器中完成设置。网页未打开时，请从普通用户的桌面打开 LiteLink。"
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载前请在「设置 → 服务」中关闭 LiteLink。卸载会移除本次安装的自启项，保留用户配置、密码和证书。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载前请在「设置 → 本机」中关闭 LiteLink。卸载会移除本次安装的自启项，保留用户配置、密码和证书。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -90,8 +90,8 @@ Section "LiteLink"
     registered:
   !endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "${MENU}" "$INSTDIR\litelink.exe"
-  CreateShortcut "${DESK}" "$INSTDIR\litelink.exe"
+  CreateShortcut "${MENU}" "$INSTDIR\litelink.exe" "install"
+  CreateShortcut "${DESK}" "$INSTDIR\litelink.exe" "install"
   WriteRegStr ${ROOTKEY} "${UNKEY}" "DisplayName" "LiteLink"
   WriteRegStr ${ROOTKEY} "${UNKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr ${ROOTKEY} "${UNKEY}" "InstallLocation" "$INSTDIR"
@@ -99,6 +99,13 @@ Section "LiteLink"
   WriteRegStr ${ROOTKEY} "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD ${ROOTKEY} "${UNKEY}" "NoModify" 1
   WriteRegDWORD ${ROOTKEY} "${UNKEY}" "NoRepair" 1
+  !ifndef TESTID
+    ; Hand the shortcut to the logged-in shell. The install action rejects
+    ; elevated tokens, including desktops without a filtered user token.
+    IfSilent done
+    Exec '"$WINDIR\explorer.exe" "${MENU}"'
+    done:
+  !endif
 SectionEnd
 
 Section "Uninstall"
@@ -122,7 +129,7 @@ Section "Uninstall"
   ClearErrors
   Delete "$INSTDIR\litelink.exe"
   IfErrors 0 clean
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "请先在网页的「设置 → 服务」中关闭 LiteLink，然后重试。" /SD IDCANCEL IDRETRY retry
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "请先在网页的「设置 → 本机」中关闭 LiteLink，然后重试。" /SD IDCANCEL IDRETRY retry
   mismatch:
   Abort
   clean:

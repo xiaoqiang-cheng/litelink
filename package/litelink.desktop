@@ -5,5 +5,5 @@ Comment=Private network and browser terminal
 Comment[zh_CN]=私人组网与浏览器终端
 Exec=/usr/bin/litelink
 Icon=litelink
-Terminal=true
+Terminal=false
 Categories=Network;RemoteAccess;

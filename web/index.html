@@ -64,22 +64,54 @@
    <button data-page="network" aria-pressed="false">组网</button>
    <button data-page="peers" aria-pressed="false">目标设备</button>
    <button data-page="security" aria-pressed="false">访问密码</button>
-   <button data-page="hosting" aria-pressed="false">服务</button>
   </div>
   <div class="settings-body">
    <section id="entry">
-    <h2>入口设备</h2>
-    <p>这里的设置只影响当前登录的入口。</p>
+    <section id="startup-card" hidden>
+     <div class="row">
+      <strong>开机自启</strong>
+      <button type="button" role="switch" aria-checked="false" aria-label="开机自启" id="startup-switch" disabled></button>
+     </div>
+     <p id="startup-description"></p>
+     <form id="startup-form" hidden>
+      <label>当前入口密码<input type="password" id="startup-password" required autocomplete="current-password" maxlength="256"></label>
+      <div class="actions">
+       <button class="primary" id="startup-confirm">确认</button>
+       <button id="startup-cancel" type="button">取消</button>
+      </div>
+     </form>
+     <div id="startup-feedback" role="status"></div>
+    </section>
     <form id="rename">
      <label>设备名称<input id="device-name" required maxlength="128" autocomplete="off"></label>
      <button class="primary">保存名称</button>
     </form>
-    <div class="identity">
+    <details class="identity">
+     <summary>连接信息与证书指纹</summary>
      <span>监听地址</span><code id="listen"></code>
      <div class="row"><span>证书指纹 · SHA-256</span><button id="copy-pin">复制</button></div>
      <code id="pin"></code>
      <p>在其他入口添加本机时，请通过可信渠道核对指纹。</p>
+    </details>
+    <p id="access-info" role="status"></p>
+    <details id="hosting">
+     <summary>局域网访问</summary>
+     <form id="host-form" hidden>
+      <label>本机 IP 和端口<input id="host-address" placeholder="192.168.1.20:8443" autocomplete="off" maxlength="64"></label>
+      <p>让同一局域网内的手机通过此地址访问。留空关闭额外入口。</p>
+      <label>当前入口密码<input type="password" id="host-password" required autocomplete="current-password" maxlength="256"></label>
+      <button class="primary" id="host-submit">保存地址</button>
+     </form>
+    </details>
+    <div class="row" id="app-actions">
+     <a target="_blank" rel="noopener" href="/licenses">依赖许可 ↗</a>
+     <button class="danger" id="shutdown">关闭 LiteLink</button>
     </div>
+    <form id="shutdown-form" hidden>
+     <p>将断开本机所有终端和组网连接。</p>
+     <label>当前入口密码<input type="password" id="shutdown-password" required autocomplete="current-password" maxlength="256"></label>
+     <button class="danger">确认关闭</button>
+    </form>
    </section>
    <section id="network" hidden>
     <div class="row"><h2>私人网络</h2><span id="net-phase" class="pill" role="status">正在读取</span></div>
@@ -124,6 +156,8 @@
      <label id="join-field" hidden>加入令牌<input type="password" id="join-value" autocomplete="off" placeholder="litelink1.…" maxlength="1500"></label>
      <label id="seed-field"><span id="seed-label">引导地址</span><input id="seed" maxlength="300" placeholder="udp://vpn.example.com:11010" spellcheck="false" autocomplete="off"></label>
      <p id="seed-help">填写其他成员能访问的本机域名或 IP，支持 UDP、TCP 或使用可信证书的 WSS。</p>
+     <details id="advanced-network">
+      <summary>高级设置</summary>
      <div class="mesh-listen" id="mesh-listen">
       <label>本机组网端口<input type="number" id="mesh-port" min="1024" max="65535" step="1" inputmode="numeric" required value="11010"></label>
       <label>监听协议<select id="mesh-transport">
@@ -135,6 +169,7 @@
      </div>
      <label id="ip-field">固定虚拟 IPv4（可选）<input id="fixed-ip" maxlength="15" placeholder="留空自动分配，例如 10.83.0.1" autocomplete="off"></label>
      <label class="mesh-resume" id="mesh-resume"><input type="checkbox" id="mesh-auto" checked>下次启动 LiteLink 时自动恢复组网</label>
+     </details>
      <p id="net-explain"></p>
      <label>当前入口密码<input type="password" id="net-password" required maxlength="256" autocomplete="current-password"></label>
      <button class="primary" id="net-submit">确认</button>
@@ -144,46 +179,6 @@
      <p>设备来自实时路由。首次连接请先核对证书指纹并登记。</p>
      <div id="discovered"></div>
     </div>
-    <p id="engine"></p>
-   </section>
-   <section id="hosting" hidden>
-    <div class="row"><h2>网页服务</h2><a target="_blank" rel="noopener" href="/licenses">依赖许可 ↗</a></div>
-    <p id="access-info"></p>
-    <section id="startup-card" hidden>
-     <div class="row">
-      <strong>开机自启</strong>
-      <button type="button" role="switch" aria-checked="false" aria-label="开机自启" id="startup-switch" disabled></button>
-     </div>
-     <p id="startup-description"></p>
-     <form id="startup-form" hidden>
-      <label>当前入口密码<input type="password" id="startup-password" required autocomplete="current-password" maxlength="256"></label>
-      <div class="actions">
-       <button class="primary" id="startup-confirm">确认</button>
-       <button id="startup-cancel" type="button">取消</button>
-      </div>
-     </form>
-     <div id="startup-feedback" role="status"></div>
-    </section>
-    <form id="host-form">
-     <label>操作<select id="host-mode">
-      <option value="listen">设置额外监听地址</option>
-      <option value="generate">生成并启用自签证书</option>
-      <option value="import">导入并启用 HTTPS 证书</option>
-      <option value="shutdown">关闭 LiteLink</option>
-     </select></label>
-     <div id="address-field">
-      <label>本机 IP 和端口<input id="host-address" placeholder="192.168.1.20:8443" autocomplete="off" maxlength="64"></label>
-      <p>用于手机访问。请选本机的具体局域网地址，留空关闭额外入口。只允许可信来源通过防火墙。</p>
-     </div>
-     <label id="cert-ip-field" hidden>证书中的 IP（可选）<input id="cert-ip" placeholder="默认使用当前监听 IP" autocomplete="off"></label>
-     <div id="cert-fields" hidden>
-      <label>PEM 证书链<input type="file" id="cert-file" accept=".pem,.crt,.cer"></label>
-      <label>PEM 私钥<input type="file" id="key-file" accept=".pem,.key"></label>
-     </div>
-     <p id="host-tip"></p>
-     <label>当前入口密码<input type="password" id="host-password" required autocomplete="current-password" maxlength="256"></label>
-     <button class="primary" id="host-submit">应用设置</button>
-    </form>
    </section>
    <section id="peers" hidden>
     <div id="peer-list">

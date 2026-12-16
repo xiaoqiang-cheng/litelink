@@ -99,7 +99,7 @@ $('login').onsubmit = async e => {
       $('setup-code').value='';
       onboarding(false);
       if(await refresh() && initial) $('open-network').click();
-    } else if(firstUse) $('error').textContent=r.status===403?'首次设置链接错误或已过期，请重新启动软件。':r.status===409?'已初始化或无法保存，请刷新核对。':'请输入有效名称和至少 12 个字符的密码。';
+    } else if(firstUse) $('error').textContent=r.status===403?'链接无效或已过期，请再次打开 LiteLink 获取新链接。':r.status===409?'已初始化或无法保存，请刷新核对。':'请输入有效名称和至少 12 个字符的密码。';
     else $('error').textContent = r.status===429 ? '请求过多，请稍后再试。' : '无法登录，请检查访问密码。';
   } catch { $('error').textContent='无法连接入口设备。' }
   finally { btn.disabled = false }

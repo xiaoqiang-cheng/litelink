@@ -72,6 +72,8 @@ async function firstUse(browser){
   await measure();
   if(process.env.LITELINK_SCREENSHOTS)await page.screenshot({path:'.tools/network-mobile.png'});
   await page.click('#create-network');
+  assert(!await page.isVisible('#mesh-port'));
+  await page.click('#advanced-network summary');
   await page.fill('#mesh-port','11020');
   await page.selectOption('#mesh-transport','proxy');
   assert.equal(await page.getAttribute('#seed','placeholder'),'wss://vpn.example.com/mesh');
@@ -99,6 +101,7 @@ async function firstUse(browser){
   await page.waitForSelector('#settings-message.problem');
   await page.click('#net-back');
   await page.click('#join-network');
+  assert(!await page.isVisible('#seed'));
   assert.equal(await page.inputValue('#mesh-port'),'11010');
   assert(await page.isChecked('#mesh-auto'));
   await measure();
@@ -110,13 +113,11 @@ async function firstUse(browser){
   await page.click('#net-back');
   await page.setViewportSize({width:1080,height:800});
   if(process.env.LITELINK_SCREENSHOTS)await page.screenshot({path:'.tools/network-desktop.png'});
-  await page.click('[data-page=hosting]');
-  await page.waitForSelector('#host-form:visible');
+  await page.click('[data-page=entry]');
+  await page.waitForSelector('#startup-switch:visible');
   const initial=await (await context.request.get(host+'/hosting')).json();
-  assert.equal(initial.startup.enabled,null);
-  assert(await page.isDisabled('#startup-switch'));
-  assert.equal((await context.request.post(host+'/hosting',{headers:{Origin:host},
-    data:{password,instance:initial.instance,revision:initial.revision,change:{action:'startup',enabled:true}}})).status(),409);
+  assert.equal(await page.isDisabled('#startup-switch'),initial.startup.enabled===null);
+  assert(!fs.existsSync(path.join(dir,'setup-0.code')));
   await page.setViewportSize({width:375,height:740});
   await measure();
   if(process.env.LITELINK_SCREENSHOTS)await page.screenshot({path:'.tools/startup-mobile.png'});
@@ -134,8 +135,8 @@ async function firstUse(browser){
     }
     return route.fulfill({json:{...initial,startup:{enabled,mode:'login',message:'当前用户登录后启动。'}}});
   });
+  await page.click('[data-page=peers]');
   await page.click('[data-page=entry]');
-  await page.click('[data-page=hosting]');
   await page.waitForSelector('#startup-switch:enabled');
   await page.click('#startup-switch');
   await page.fill('#startup-password','cancelled');
@@ -156,28 +157,16 @@ async function firstUse(browser){
     await measure();
   }
   await page.unroute(host+'/hosting');
+  await page.click('[data-page=peers]');
   await page.click('[data-page=entry]');
-  await page.click('[data-page=hosting]');
-  await page.waitForSelector('#startup-switch:disabled');
+  await page.waitForSelector('#startup-switch:visible');
   await page.setViewportSize({width:1080,height:800});
-  await page.selectOption('#host-mode','generate');
+  await page.click('#hosting summary');
   await page.fill('#host-password',password);
-  page.once('dialog',dlg=>dlg.accept());
-  await page.click('#host-submit');
-  await page.waitForFunction(()=>document.querySelector('#settings-message').textContent.includes('已应用'));
-  const rotated=await (await context.request.get(host+'/hosting')).json();
-  assert.notEqual(rotated.pin,initial.pin);
-  assert(fs.existsSync(path.join(dir,'identity.pem')));
-  assert(!JSON.stringify(rotated).includes('PRIVATE KEY'));
-  await page.selectOption('#host-mode','import');
-  await page.setInputFiles('#cert-file',path.join(dir,'cert.pem'));
-  await page.setInputFiles('#key-file',path.join(dir,'key.pem'));
-  await page.fill('#host-password',password);
-  page.once('dialog',dlg=>dlg.accept());
   const saved=page.waitForResponse(r=>r.url()===host+'/hosting' && r.request().method()==='POST');
   await page.click('#host-submit');
-  const imported=await (await saved).json();
-  assert.equal(imported.pin,initial.pin);
+  const updated=await (await saved).json();
+  assert.equal(updated.pin,initial.pin);
   const setup=await context.request.post(host+'/network',{data:{
     instance:initial.instance,generation:1,password,change:{action:'create',seed:'udp://x:11010'}
   },headers:{Origin:'https://bad.invalid'}});
@@ -187,7 +176,7 @@ async function firstUse(browser){
   await page.click('#open-network');
   await page.waitForSelector('#create-network');
   const shutdown=await context.request.post(host+'/hosting',{headers:{Origin:host},
-    data:{password,instance:imported.instance,revision:imported.revision,change:{action:'shutdown'}}});
+    data:{password,instance:updated.instance,revision:updated.revision,change:{action:'shutdown'}}});
   assert.equal(shutdown.status(),200);
   await context.close();
   if(child.exitCode===null) await new Promise((resolve,reject)=>{
@@ -195,7 +184,7 @@ async function firstUse(browser){
     child.once('exit',()=>{clearTimeout(timer);resolve()});
   });
   assert.equal(child.exitCode,0);
-  console.log('PASS: onboarding, anonymous access denied, create/join validation, certificate renewal, mobile layout');
+  console.log('PASS: onboarding, anonymous access denied, create/join validation, startup toggle, LAN settings, mobile layout');
 }
 async function run(){
   let browser;

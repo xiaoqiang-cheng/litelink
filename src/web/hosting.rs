@@ -41,6 +41,10 @@ pub(super) async fn initialize(
     write(&app.file, &serde_json::to_vec_pretty(&p).unwrap(), false)
         .map_err(|_| Status::CONFLICT)?;
     *app.setup.lock().unwrap() = None;
+    let _ = std::fs::remove_file(
+        app.file
+            .with_file_name(format!("setup-{}.code", app.plan.listen.port())),
+    );
     live.profile = Arc::new(p);
     live.revision += 1;
     drop(live);
@@ -61,22 +65,14 @@ pub(super) struct Access {
 }
 impl Access {
     async fn view(&self, app: &App) -> Json<serde_json::Value> {
-        let startup = if !app.standard {
-            crate::startup::State::unavailable(
-                "自启仅适用于默认配置目录、默认主入口和内置证书管理。",
-            )
-        } else {
-            crate::startup::status(true, None)
-                .await
-                .unwrap_or_else(|_| {
-                    crate::startup::State::unavailable(
-                        "无法读取系统启动项。请检查运行账户、安装位置及系统服务。",
-                    )
-                })
-        };
+        let startup = crate::startup::status(&app.plan, None)
+            .await
+            .unwrap_or_else(|_| {
+                crate::startup::State::unavailable("无法读取启动项，请检查运行账户和安装位置。")
+            });
         Json(
             serde_json::json!({"instance":app.instance,"revision":self.revision,"extra":self.extra.as_ref().map(|v|v.0),
-            "startup":startup,"warning":self.warning,"external":app.external,"elevated":app.elevated,
+            "startup":startup,"warning":self.warning,"elevated":app.elevated,
             "listen":app.listen,"pin":app.tls.read().unwrap().1 }),
         )
     }
@@ -95,8 +91,6 @@ pub(super) struct Update {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     Listen { address: Option<SocketAddr> },
-    Generate { ip: Option<std::net::IpAddr> },
-    Import { cert: String, key: String },
     Startup { enabled: bool },
     Shutdown,
 }
@@ -176,10 +170,7 @@ pub(super) async fn update(
             access.warning = false;
         }
         Operation::Startup { enabled } => {
-            if !app.standard {
-                return Err(Status::CONFLICT);
-            }
-            crate::startup::status(app.standard, Some(enabled))
+            crate::startup::status(&app.plan, Some(enabled))
                 .await
                 .map_err(|_| Status::SERVICE_UNAVAILABLE)?;
         }
@@ -189,29 +180,6 @@ pub(super) async fn update(
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 closing.cancel();
             });
-        }
-        change => {
-            if app.external {
-                return Err(Status::CONFLICT);
-            }
-            let (cert, key) = match change {
-                Operation::Generate { ip } => {
-                    tls::generate_pem(ip.unwrap_or_else(|| app.listen.ip()))
-                        .map_err(|_| Status::BAD_REQUEST)?
-                }
-                Operation::Import { cert, key } => (cert, key),
-                _ => unreachable!(),
-            };
-            let pem = format!("{cert}\n{key}\n");
-            let identity =
-                tls::from_pem(pem.as_bytes(), pem.as_bytes()).map_err(|_| Status::BAD_REQUEST)?;
-            write(
-                &app.file.with_file_name("identity.pem"),
-                pem.as_bytes(),
-                true,
-            )
-            .map_err(|_| Status::INTERNAL_SERVER_ERROR)?;
-            *app.tls.write().unwrap() = identity;
         }
     }
     access.revision += 1;

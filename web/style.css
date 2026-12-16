@@ -114,8 +114,8 @@ nav button{flex:1;background:#2b3d56;color:#fff;border:none;padding:8px}
 #network #engine{font:12px/1.7 system-ui;color:#61758e;margin-top:22px}
 #seed-field input{margin-bottom:0}
 #discovered{font-size:14px;color:#61758e;overflow-wrap:anywhere}
-#hosting a{font-size:13px;color:var(--blue)}
-#hosting select,.mesh-listen select{font:inherit;font-size:16px;color:inherit;background:white;border:1px solid var(--line);border-radius:9px;width:100%;padding:9px;margin:6px 0 16px}
+#app-actions a{font-size:13px;color:var(--blue)}
+.mesh-listen select{font:inherit;font-size:16px;color:inherit;background:white;border:1px solid var(--line);border-radius:9px;width:100%;padding:9px;margin:6px 0 16px}
 @media(max-width:740px){
  #categories button{font-size:13px;padding:9px 4px}
  #net-options{grid-template-columns:1fr}
@@ -155,3 +155,11 @@ nav button{flex:1;background:#2b3d56;color:#fff;border:none;padding:8px}
 .mesh-listen select{width:100%;height:42px;margin:5px 0 14px;font-size:16px}
 .settings-body .mesh-resume{display:flex;gap:9px;align-items:center;font-weight:500;font-size:14px;margin:0 0 12px}
 .settings-body .mesh-resume input{width:17px;height:17px;margin:0;flex:none;accent-color:var(--blue)}
+
+.settings-body details{border-top:1px solid var(--line);padding:0;margin:14px 0 0}
+.settings-body summary{cursor:pointer;color:#354f71;font-weight:600;font-size:14px;padding:14px 0}
+.settings-body details+details{margin-top:0}
+#app-actions{border-top:1px solid var(--line);padding-top:14px}
+#entry #access-info{margin:0 0 8px;font-size:13px;overflow-wrap:anywhere}
+#entry #access-info:empty{display:none}
+#advanced-network{margin:4px 0 8px}

@@ -33,8 +33,11 @@ def request(route, data=None, expected=200):
 
 
 @contextmanager
-def running(mode):
-    child = subprocess.Popen([exe, mode], env=env, stdout=subprocess.PIPE, text=True)
+def running(mode, *options):
+    # The outer network namespace maps its owner to root. The Web installer
+    # deliberately accepts only an ordinary user's credentials.
+    prefix = ["unshare", "--user", "--map-user=1000", "--map-group=1000", "--"] if os.geteuid()==0 else []
+    child = subprocess.Popen([*prefix, exe, *options, mode], env=env, stdout=subprocess.PIPE, text=True)
     try:
         assert child.stdout.readline() and child.stdout.readline()
         assert host in child.stdout.readline()
@@ -48,37 +51,71 @@ with tempfile.TemporaryDirectory() as tmp:
     config = Path(tmp)
     env = dict(os.environ, XDG_CONFIG_HOME=tmp, HOME=tmp, DISPLAY=":fake")
     entry = config / "autostart/litelink.desktop"
-    assert subprocess.run([exe, "background"], env=env, timeout=5, stderr=subprocess.PIPE).returncode != 0
-    with running("serve") as child:
-        code = child.stdout.readline().split("#setup=")[1].strip()
+    env.update(BROWSER="/bin/true", DBUS_SESSION_BUS_ADDRESS="disabled:", WAYLAND_DISPLAY="nonexistent")
+    headless = {k: v for k, v in env.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    profile = config / "LiteLink"
+    code_file = profile / "setup-8443.code"
+    def cli(*args):
+        return subprocess.run([exe, *args], env=headless, timeout=8, capture_output=True,
+                              text=True, check=True).stdout
+
+    with running("background") as child:
+        assert code_file.stat().st_mode & 0o077 == 0
+        assert "#setup=" + code_file.read_text() in cli("open")
+        child.terminate()
+        assert "#setup=" not in child.stdout.read()
+    assert not code_file.exists()
+
+    with running("install"):
+        assert entry.is_file() and 'Exec="' + str(exe) + '" background' in entry.read_text()
+        code = code_file.read_text()
+        assert "#setup=" + code in cli("open")
         request("/hosting", expected=401)
+        request("/initialize", dict(code="wrong", name="Test", password=password), 403)
         request("/initialize", dict(code=code, name="Test", password=password), 204)
+        assert not code_file.exists()
         info = request("/hosting")
-        assert info["startup"]["enabled"] is False and not entry.exists()
+        assert info["startup"]["enabled"] is True
+        req = dict(instance=info["instance"], revision=info["revision"], password=password,
+                   change=dict(action="startup", enabled=False))
+        request("/hosting", dict(req, password="incorrect"), 403)
+        assert entry.exists()
+        result = request("/hosting", req)
+        assert result["startup"]["enabled"] is False and not entry.exists()
+        request("/hosting", req, 409)
+        assert "#setup=" not in cli("open")
+    assert cli("background") == ""
+    with running("install"):
+        assert not entry.exists()
+        assert "已在运行" in cli()
+    host = "127.0.0.1:18443"
+    headers = {"Origin": "https://" + host, "Content-Type": "application/json"}
+    other = config / "cli profile"
+    other.mkdir(mode=0o700)
+    (other / "device.json").write_bytes((profile / "device.json").read_bytes())
+    opts = ["--dir", other, "--listen", host, "--cert", profile / "cert.pem", "--key", profile / "key.pem"]
+    with running("serve", *opts):
+        request("/login", dict(password=password), 204)
+        info = request("/hosting")
+        assert info["startup"]["enabled"] is False
         req = dict(instance=info["instance"], revision=info["revision"], password=password,
                    change=dict(action="startup", enabled=True))
-        request("/hosting", dict(req, password="incorrect"), 403)
-        assert not entry.exists()
-        result = request("/hosting", req)
-        assert result["startup"]["enabled"] is True
-        assert 'Exec="' + str(exe) + '" background' in entry.read_text()
-        request("/hosting", req, 409)
+        assert request("/hosting", req)["startup"]["enabled"] is True
+        assert "cli profile" not in entry.read_text()
+    cli("--mesh-port", "12345", "configure")
+    saved = json.loads((profile / "startup.json").read_text())
+    assert saved["mesh"]["port"] == 12345 and saved["dir"] == str(other)
+    assert password not in str(saved)
     with running("background"):
-        # Reopen through the pinned loopback listener. No display or browser is used.
-        headless = {k: v for k, v in env.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
-        reopen = subprocess.run([exe], env=headless, timeout=8, capture_output=True, text=True, check=True)
-        assert "已在运行" in reopen.stdout
+        assert "已在运行" in cli("open")
         headers.pop("Cookie")
         request("/login", dict(password=password), 204)
         info = request("/hosting")
         assert info["startup"]["enabled"] is True
         req = dict(instance=info["instance"], revision=info["revision"], password=password,
                    change=dict(action="startup", enabled=False))
-        result = request("/hosting", req)
-        assert result["startup"]["enabled"] is False and not entry.exists()
         entry.write_text("another installation")
         assert request("/hosting")["startup"]["enabled"] is None
-        request("/hosting", dict(req, revision=result["revision"]), 503)
+        request("/hosting", req, 503)
         assert entry.read_text() == "another installation"
-        assert (config / "LiteLink/device.json").exists()
-print("PASS: opt-in, password, stale request, background restart, disable, conflict")
+print("PASS: onboarding, default startup, opt-out survives install, CLI overrides, restart and conflicts")

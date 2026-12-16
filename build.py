@@ -4,6 +4,8 @@ import argparse
 import hashlib
 import json
 import platform
+import plistlib
+import tomllib
 import shutil
 import subprocess
 import zipfile
@@ -38,6 +40,18 @@ def package(target):
         info.external_attr = 0o100755 << 16
         info.create_system = 3
         z.writestr(info, exe.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+        if target.startswith("darwin-"):
+            installer = zipfile.ZipInfo("Install.command")
+            installer.create_system = 3
+            installer.external_attr = 0o100755 << 16
+            z.writestr(installer, (ROOT / "package/Install.command").read_bytes())
+            version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf8"))["package"]["version"]
+            z.writestr("Info.plist", plistlib.dumps({
+                "CFBundleName": "LiteLink", "CFBundleExecutable": "litelink",
+                "CFBundleIdentifier": "io.github.xiaoqiang-cheng.litelink",
+                "CFBundleShortVersionString": version, "CFBundleVersion": version,
+                "CFBundlePackageType": "APPL", "LSUIElement": True,
+            }))
         for doc in NOTICES:
             z.write(ROOT / doc, doc)
     with zipfile.ZipFile(archive) as z:
@@ -64,9 +78,9 @@ def source():
         for p in paths:
             rel = p.relative_to(ROOT)
             if (p.is_symlink() or not p.is_file() or "__pycache__" in rel.parts
-                    or p.name in {".env", ".DS_Store", "device.json", "network.json", "web-access.json"}):
+                    or p.name in {".env", ".DS_Store", "device.json", "network.json", "web-access.json", "setup.code", "startup.json"}):
                 continue
-            if p.suffix in {".pem", ".key", ".pyc", ".log"}:
+            if p.suffix in {".pem", ".key", ".pyc", ".log", ".code"}:
                 continue
             if "third_party" in rel.parts and p.suffix in {".dll", ".sys", ".lib"}:
                 if rel.as_posix() != "third_party/EasyTier/easytier/third_party/x86_64/wintun.dll":

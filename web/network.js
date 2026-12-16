@@ -26,6 +26,9 @@
     data=host=mode=null;
     $('net-form').reset();
     $('host-form').reset();
+    $('shutdown-form').reset();
+    show('shutdown-form',false);
+    for(const el of $('entry').querySelectorAll('details'))el.open=false;
     $('startup-form').reset();
     show('startup-card',false);
     show('startup-form',false);
@@ -34,12 +37,11 @@
     show('net-form',false);
     for(const id of ['net-summary','net-options','net-guide','discovery','host-form'])show(id,false);
     text('net-warning','');
-    text('engine','');
     text('access-info','');
   }
   function enter(id){
-    if(!['network','hosting'].includes(id))return;
-    tab=id;
+    if(!['network','entry'].includes(id))return;
+    tab=id==='entry'?'hosting':id;
     text('net-phase','正在读取');
     text('net-intro','');
     load();
@@ -47,7 +49,7 @@
   async function load(){
     const current=epoch;
     clearTimeout(timer);
-    if(!tab || document.hidden || saving)return;
+    if(!tab || saving || (document.hidden && tab==='network'))return;
     try {
       const r=await fetch('/'+tab);
       if(epoch!==current || saving)return;
@@ -106,7 +108,6 @@
     show('net-form',!!mode);
     show('discovery',!mode && ready);
     text('net-warning',error||'');
-    text('engine','LiteLink '+info.version+'  ·  EasyTier '+info.engine+'  ·  '+(info.managed?'系统组网服务':'本机授权模式'));
     if(!configured)return;
     text('virtual-ip',routes.ip || '—');
     text('peer-count',ready?String(routes.devices.length):'—');
@@ -159,6 +160,12 @@
     show('join-field',joining);
     $('join-value').required=joining;
     for(const el of ['seed-field','seed-help','ip-field'])show(el,plan);
+    const advanced=$('advanced-network');
+    const fields=[$('seed-field'),$('seed-help')];
+    if(joining)advanced.querySelector('summary').after(...fields);
+    else advanced.before(...fields);
+    advanced.open=id==='configure';
+    show('advanced-network',plan||id==='start');
     show('mesh-listen',plan);
     show('mesh-resume',plan||id==='start');
     const listen=id==='configure'?data.listen:data.defaults;
@@ -209,20 +216,19 @@
   };
   function renderHost(info){
     host=info;
-    text('access-info','主入口 '+info.listen+(info.extra?' · 额外入口 '+info.extra:'')+
-      (info.elevated?'。管理员模式仅允许回环地址。':'')+(info.warning?' 上次保存的额外入口未能启动。':''));
+    text('access-info',info.warning?'局域网入口启动失败，请检查地址。':info.extra?'局域网入口 https://'+info.extra:info.elevated?'管理员模式仅允许本机访问。':'');
     $('host-address').value=info.extra||'';
     const known=typeof info.startup.enabled==='boolean';
     const toggle=$('startup-switch');
     toggle.disabled=!known;
     toggle.setAttribute('aria-checked',String(info.startup.enabled===true));
     toggle.textContent=known?(info.startup.enabled?'已开启':'已关闭'):'不可用';
-    text('startup-description',info.startup.message+(known?' 自启不打开浏览器。恢复组网可能仍需系统授权。':''));
+    text('startup-description',info.startup.message);
     show('startup-card',true);
     show('startup-form',false);
     $('startup-form').reset();
     show('host-form',true);
-    hostMode();
+
   }
   $('startup-switch').onclick=()=>{
     if(saving || !host || host.startup.enabled===null)return;
@@ -243,38 +249,21 @@
     if(!host || typeof host.startup.enabled!=='boolean')return;
     save({revision:host.revision,change:{action:'startup',enabled:!host.startup.enabled}},$('startup-password'));
   };
-  function hostMode(){
-    const op=$('host-mode').value;
-    const cert=op==='generate'||op==='import';
-    show('address-field',op==='listen');
-    show('cert-ip-field',op==='generate');
-    show('cert-fields',op==='import');
-    for(const id of ['cert-file','key-file'])$(id).required=op==='import';
-    $('host-password').value='';
-    $('host-submit').disabled=cert && host.external;
-    text('host-tip',cert?(host.external?'本次启动已通过命令行指定证书，请移除启动参数后再更改。':
-      '更新后新连接将使用新证书，请重新核对并更新其他入口保存的指纹。'):
-      op==='shutdown'?'将关闭本机所有网页入口、终端和当前组网进程。':'');
-    text('host-submit',op==='shutdown'?'关闭 LiteLink':'应用设置');
-  }
-  $('host-mode').onchange=hostMode;
-  $('host-form').onsubmit=async e=>{
+  $('host-form').onsubmit=e=>{
     e.preventDefault();
     if(!host || saving)return;
-    const op=$('host-mode').value;
-    const change={action:op};
-    if(op==='listen')change.address=$('host-address').value.trim()||null;
-    if(op==='generate')change.ip=$('cert-ip').value.trim()||null;
-    const originalHost=host;
-    if(op==='import'){
-      const cert=$('cert-file').files[0],key=$('key-file').files[0];
-      if(!cert||!key||cert.size+key.size>100000)return report('证书与私钥合计不得超过 100 KB。',true);
-      try{change.cert=await cert.text();change.key=await key.text();}
-      catch{return report('无法读取证书文件。',true);}
-    }
-    if(host!==originalHost || tab!=='hosting')return;
-    if(op!=='listen'&&!confirm(op==='shutdown'?'确认关闭当前 LiteLink？':'确认替换当前 HTTPS 证书？'))return;
+    const change={action:'listen',address:$('host-address').value.trim()||null};
     save({revision:host.revision,change},$('host-password'));
+  };
+  $('shutdown').onclick=()=>{
+    $('shutdown-form').reset();
+    show('shutdown-form',$('shutdown-form').hidden);
+    if(!$('shutdown-form').hidden)$('shutdown-password').focus();
+  };
+  $('shutdown-form').onsubmit=e=>{
+    e.preventDefault();
+    if(!host || saving)return;
+    save({revision:host.revision,change:{action:'shutdown'}},$('shutdown-password'));
   };
   async function save(payload,input){
     if(saving || !tab)return;
@@ -282,7 +271,6 @@
     clearTimeout(timer);
     saving=true;
     lock(true);
-    $('host-mode').disabled=true;
     $('mesh-transport').disabled=true;
     const startup=payload.change.action==='startup';
     const notice=(message,error=false)=>{
@@ -298,7 +286,7 @@
       if(current!==epoch)return;
       if(result.status===401)return signedOut('登录已失效，请重新登录。');
       if(!result.ok){
-        const invalid=tab==='network'?'请核对引导地址与监听协议、端口、令牌和虚拟 IP。':'请检查监听地址、证书、私钥或运行权限。';
+        const invalid=tab==='network'?'请核对引导地址与监听协议、端口、令牌和虚拟 IP。':'请检查监听地址和运行权限。';
         return notice(({503:'系统未确认更改。请检查本机授权或启动项冲突，重新打开设置核对。',400:invalid,422:invalid,403:'请核对当前入口密码。',409:'配置已改变或地址被占用，请刷新后重试。',413:'提交内容过大。',429:'验证次数过多，请稍后再试。'})[result.status]||'保存失败，请检查配置目录权限。',true);
       }
       const info=await result.json();
@@ -326,17 +314,15 @@
         $('host-form').reset();
         renderHost(info);
         if(settings)settings.pin=info.pin;
-        report(payload.change.action==='shutdown'?'已请求关闭，请查看本机进程。':'已应用。当前证书指纹可在「本机」查看。');
+        report(payload.change.action==='shutdown'?'已请求关闭，请查看本机进程。':'已保存局域网访问设置。');
       }
     }catch{notice('未能确认操作结果，请检查本机网络与服务状态。',true);}
     finally{
       saving=false;
       lock(false);
-      $('host-mode').disabled=false;
       $('mesh-transport').disabled=false;
       if(tab==='hosting' && host){
         $('startup-switch').disabled=typeof host.startup.enabled!=='boolean';
-        $('host-submit').disabled=host.external && ['generate','import'].includes($('host-mode').value);
       }
       if(current===epoch && tab==='network' && !document.hidden)timer=setTimeout(load,800);
     }
