@@ -37,7 +37,7 @@ def running(mode, *options):
     # The outer network namespace maps its owner to root. The Web installer
     # deliberately accepts only an ordinary user's credentials.
     prefix = ["unshare", "--user", "--map-user=1000", "--map-group=1000", "--"] if os.geteuid()==0 else []
-    child = subprocess.Popen([*prefix, exe, *options, mode], env=env, stdout=subprocess.PIPE, text=True)
+    child = subprocess.Popen([*prefix, exe, *options, mode], env=env, stdout=subprocess.PIPE, text=True, umask=0o002)
     try:
         assert child.stdout.readline() and child.stdout.readline()
         assert host in child.stdout.readline()
@@ -60,13 +60,19 @@ with tempfile.TemporaryDirectory() as tmp:
                               text=True, check=True).stdout
 
     with running("background") as child:
+        assert profile.stat().st_mode & 0o777 == 0o700
         assert code_file.stat().st_mode & 0o077 == 0
         assert "#setup=" + code_file.read_text() in cli("open")
         child.terminate()
         assert "#setup=" not in child.stdout.read()
     assert not code_file.exists()
 
+    # Older versions left a group-writable profile behind after failing.
+    profile.chmod(0o775)
+    cert = (profile / "cert.pem").read_bytes()
     with running("install"):
+        assert profile.stat().st_mode & 0o777 == 0o700
+        assert (profile / "cert.pem").read_bytes() == cert
         assert entry.is_file() and 'Exec="' + str(exe) + '" background' in entry.read_text()
         code = code_file.read_text()
         assert "#setup=" + code in cli("open")
@@ -118,4 +124,32 @@ with tempfile.TemporaryDirectory() as tmp:
         assert request("/hosting")["startup"]["enabled"] is None
         request("/hosting", req, 503)
         assert entry.read_text() == "another installation"
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    profile = root / "LiteLink"
+    env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp)
+
+    def configure(directory, success):
+        result = subprocess.run([exe, "--dir", directory, "configure"], env=env,
+                                umask=0o000, timeout=8, text=True, capture_output=True)
+        assert (result.returncode == 0) == success, result.stderr
+
+    custom = root / "devices" / "new"
+    configure(custom, True)
+    for folder in (custom, custom.parent, profile):
+        assert folder.stat().st_mode & 0o777 == 0o700
+    plan = (profile / "startup.json").read_bytes()
+    profile.chmod(0o775)
+    configure(custom, True)
+    assert profile.stat().st_mode & 0o777 == 0o700
+    shared = root / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    configure(shared, False)
+    assert (profile / "startup.json").read_bytes() == plan
+    profile.rename(root / "original")
+    profile.symlink_to(shared, target_is_directory=True)
+    configure(custom, False)
+    assert shared.stat().st_mode & 0o777 == 0o777 and not list(shared.iterdir())
+print("PASS: private directories, upgrade repair, shared directories and symlinks")
 print("PASS: onboarding, default startup, opt-out survives install, CLI overrides, restart and conflicts")

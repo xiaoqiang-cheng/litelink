@@ -14,7 +14,6 @@ use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use config::{Peer, Profile};
 use std::{
-    fs,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
 };
@@ -157,12 +156,13 @@ async fn main() -> Result<()> {
         !explicit_dir && !matches!(args.action, Some(Action::Configure { reset: true }))
     });
     let absolute = |p: PathBuf| std::path::absolute(p);
+    let default_dir = startup::base()?;
     let dir = args
         .dir
         .map(absolute)
         .transpose()?
         .or_else(|| previous.map(|s| s.dir.clone()))
-        .unwrap_or(startup::base()?);
+        .unwrap_or_else(|| default_dir.clone());
     let listen = args
         .listen
         .or_else(|| previous.map(|s| s.listen))
@@ -203,6 +203,7 @@ async fn main() -> Result<()> {
             !config::elevated()? || listen.ip().is_loopback(),
             "请使用普通账户配置非本机 Web 终端"
         );
+        config::prepare_dir(&dir, &default_dir)?;
         plan.save()?;
         println!("启动配置已保存，下次启动使用 https://{listen}/");
         return Ok(());
@@ -212,15 +213,7 @@ async fn main() -> Result<()> {
     if matches!(args.action, Some(Action::Open)) {
         ensure!(dir.is_dir(), "请先启动 LiteLink");
     }
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        ensure!(
-            dir.metadata()?.mode() & 0o022 == 0,
-            "配置目录不可允许组或其他用户写入"
-        );
-    }
+    config::prepare_dir(&dir, &default_dir)?;
     match args.action {
         Some(Action::NewCert) => {
             tls::generate(&dir, listen.ip())?;

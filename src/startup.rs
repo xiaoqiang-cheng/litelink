@@ -33,7 +33,12 @@ pub fn base() -> Result<PathBuf> {
 
 impl Plan {
     pub fn read() -> Result<Option<Self>> {
-        let path = base()?.join("startup.json");
+        let root = base()?;
+        if !root.try_exists()? {
+            return Ok(None);
+        }
+        crate::config::prepare_dir(&root, &root)?;
+        let path = root.join("startup.json");
         if !path.try_exists()? {
             return Ok(None);
         }
@@ -56,7 +61,7 @@ impl Plan {
 
     pub fn save(&self) -> Result<()> {
         let root = base()?;
-        fs::create_dir_all(&root)?;
+        crate::config::prepare_dir(&root, &root)?;
         let bytes = serde_json::to_vec_pretty(self)?;
         ensure!(
             bytes.len() <= 65536 && self.listen.port() != 0,

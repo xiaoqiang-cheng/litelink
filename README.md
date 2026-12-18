@@ -1,4 +1,4 @@
-# LiteLink 0.5.0 · Rust 预览版
+# LiteLink 0.5.1 · Rust 预览版
 
 [![CI](https://github.com/xiaoqiang-cheng/litelink/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaoqiang-cheng/litelink/actions/workflows/ci.yml)
 
@@ -18,9 +18,9 @@
 
 安装后会以普通用户启动 LiteLink 并尝试打开首次设置网页。设备名已填好，设置访问密码即可。默认地址为 `https://127.0.0.1:8443`。首次访问时浏览器可能提示自签证书。请核对访问的是本机地址。
 
-- Windows x64 双击 `LiteLink-0.5.0-windows-amd64-setup.exe`，按提示授权安装。交互安装使用桌面用户的权限打开网页。静默安装后从开始菜单打开一次。
+- Windows x64 双击 `LiteLink-0.5.1-windows-amd64-setup.exe`，按提示授权安装。交互安装使用桌面用户的权限打开网页。静默安装后从开始菜单打开一次。
 - macOS 解压对应的 ZIP，双击 `Install.command`，安装到 `~/Applications/LiteLink.app`。命令行可用 `~/Applications/LiteLink.app/Contents/MacOS/litelink`。
-- Debian / Ubuntu 在普通用户的终端执行 `sudo apt install ./litelink_0.5.0_$(dpkg --print-architecture).deb`。有 systemd 时安装器为该用户启用开机服务。无法确定普通用户时，请在目标账户执行 `litelink install`，按提示授权。无 systemd 的桌面通过应用菜单首次启动，使用 XDG 自启。
+- Debian / Ubuntu 在普通用户的终端执行 `sudo apt install ./litelink_0.5.1_$(dpkg --print-architecture).deb`。有 systemd 时安装器为该用户启用开机服务。无法确定普通用户时，请在目标账户执行 `litelink install`，按提示授权。无 systemd 的桌面通过应用菜单首次启动，使用 XDG 自启。
 
 默认开启自启。Windows 和 macOS 在当前用户登录后启动，DEB 系统服务在开机时启动，无需登录。自启时保持后台运行。**设置 → 本机 → 开机自启** 可随时关闭或开启，修改需输入当前入口密码。关闭仅影响下次启动，升级或再次手动打开保留选择。DEB 关闭自启后 systemd 单元仍登记，进程检查用户选择后立即退出，不开启网页或组网。升级前从「设置 → 本机」关闭 LiteLink。
 
@@ -149,6 +149,8 @@ reverse_proxy @mesh 127.0.0.1:11020 {
 - 互联网打洞依赖实际网络，EasyTier 默认可使用外部 STUN 服务。没有强制的 LiteLink 中心管理平台，也无须第三方账号。
 
 ## 配置与维护
+
+Linux 和 macOS 新建配置目录时使用 `0700`。若旧版留下了同组或其他用户可写的默认 LiteLink 目录，启动时会自动收紧当前账户拥有的目录权限。已有的自定义目录请使用当前账户的专用目录。配置目录本身不能是符号链接。
 
 默认配置目录为 Windows 的 `%APPDATA%\LiteLink`、macOS 的 `~/Library/Application Support/LiteLink` 或 Linux 的 `$XDG_CONFIG_HOME/LiteLink`（通常为 `~/.config/LiteLink`）。可用 `--dir` 指定目录。敏感文件应仅允许所属账户读取。
 

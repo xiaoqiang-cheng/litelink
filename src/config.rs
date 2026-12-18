@@ -55,6 +55,55 @@ pub fn fingerprint(data: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+/// Create private directories at mkdir time, even with a permissive umask.
+/// Only LiteLink's own default directory may be repaired in place.
+pub fn prepare_dir(dir: &Path, default_dir: &Path) -> Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .recursive(true)
+        .create(dir)
+        .with_context(|| format!("无法创建配置目录 {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        let directory = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(dir)
+            .with_context(|| {
+                format!("无法打开配置目录 {}，请使用可访问的真实目录", dir.display())
+            })?;
+        let meta = directory.metadata()?;
+        if meta.mode() & 0o022 != 0 {
+            // SAFETY: geteuid takes no arguments and cannot fail.
+            let uid = unsafe { libc::geteuid() };
+            ensure!(
+                dir == default_dir && meta.uid() == uid,
+                "配置目录 {} 允许其他用户写入（权限 {:o}）。请使用当前账户的专用目录，或通过 --dir 指定新目录",
+                dir.display(),
+                meta.mode() & 0o777
+            );
+            // Use the same open directory for ownership, chmod and readback.
+            directory
+                .set_permissions(std::fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("无法收紧配置目录 {} 的权限", dir.display()))?;
+            ensure!(
+                directory.metadata()?.mode() & 0o077 == 0,
+                "配置目录 {} 无法设为私有，请通过 --dir 选择支持 Unix 权限的目录",
+                dir.display()
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = default_dir;
+    Ok(())
+}
+
 pub fn write(file: &Path, data: &[u8], replace: bool) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(file.parent().context("无效配置目录")?)?;
     tmp.write_all(data)?;
